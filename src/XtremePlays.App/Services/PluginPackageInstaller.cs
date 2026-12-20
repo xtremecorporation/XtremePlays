@@ -113,12 +113,17 @@ public static class PluginPackageInstaller
                 installedExtensionId = installedExtension.Id;
                 BrowserExtensionImportService.RememberSource(installedExtension.Id, finalDirectory);
             }
-            else if (plugin.Type == "native-adblock")
+            else if (plugin.Type is "native-adblock" or "tool")
             {
                 var payloadFile = plugin.PayloadFile;
                 if (string.IsNullOrWhiteSpace(payloadFile) || Path.GetFileName(payloadFile) != payloadFile ||
                     !File.Exists(Path.Combine(finalDirectory, payloadFile)))
-                    throw new InvalidDataException("The ad-block plugin package is missing its declared engine file.");
+                    throw new InvalidDataException("The plugin package is missing its declared payload file.");
+            }
+            else if (plugin.Type == "sfx-pack")
+            {
+                if (!File.Exists(Path.Combine(finalDirectory, "manifest.json")))
+                    throw new InvalidDataException("The SFX pack is missing its manifest.json manifest.");
             }
 
             var record = new InstalledPluginRecord
@@ -324,9 +329,16 @@ public static class PluginPackageInstaller
             return folder;
         }
 
+        if (plugin.Type == "sfx-pack")
+        {
+            var manifests = Directory.EnumerateFiles(stagingDirectory, "manifest.json", SearchOption.AllDirectories).Take(2).ToArray();
+            if (manifests.Length != 1) throw new InvalidDataException("The SFX pack must contain exactly one manifest.json manifest.");
+            return Path.GetDirectoryName(manifests[0])!;
+        }
+
         var payloadFile = plugin.PayloadFile;
         if (string.IsNullOrWhiteSpace(payloadFile) || Path.GetFileName(payloadFile) != payloadFile)
-            throw new InvalidDataException("The native plugin catalog entry has an invalid payload filename.");
+            throw new InvalidDataException("The plugin catalog entry has an invalid payload filename.");
         var matches = Directory.EnumerateFiles(stagingDirectory, payloadFile, SearchOption.AllDirectories).Take(2).ToArray();
         if (matches.Length != 1) throw new InvalidDataException("The plugin archive does not contain exactly one declared engine file.");
         return Path.GetDirectoryName(matches[0])!;

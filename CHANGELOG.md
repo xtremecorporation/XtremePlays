@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.0
+
+- New Neon Glass UI: balanced responsive layout, custom themed controls everywhere (dropdowns, menus, sliders, toggles, scrollbars), and a floating mini player when the window is minimized.
+- New **Appearance** section between Plugins and Settings: dark/light mode, 12 distinct colour palettes, neon glow intensity, and animation on/off. Choices are saved.
+- New **SFX** section: add your own sound-effect files or download SFX packs from Plugins; sounds mix with your voice and music through the audio bridge and your speakers, with volume and stop-all.
+- New **Downloads** section below Bookmarks: install the Downloads plugin from Plugins · Tools to download music and play it offline, including through the bridge.
+- Plugins window master update: Ad blockers, Extensions, Music, SFX, and Tools categories, live GitHub catalog status, and automatic background updates for installed packs, tools, and the native engine.
+- About: the developer photo stays in sync with aburayhan.pro.bd (bundled photo offline), X-TREME CORPORATION links to xtcorp.pro.bd, and Connect with me adds the X-TREME CORPORATION website.
+- Third-party credits and licenses are listed in NOTICE.md and kept up to date.
+
 ## 2.0.1
 
 - Ensure the header account button always displays **Account**.

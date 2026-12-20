@@ -13,6 +13,11 @@ public sealed class AudioMixingRouter : IDisposable
 
     private readonly List<FloatAudioBuffer> _voiceBuffers = [];
     private readonly List<FloatAudioBuffer> _musicBuffers = [];
+    private readonly List<FloatAudioBuffer> _extraBuffers = [];
+    private CancellationTokenSource? _extraPumpCancellation;
+
+    /// <summary>Extra stereo float source (SFX + offline downloads) mixed into every output.</summary>
+    public Func<float[], int>? ExtraSampleSource { get; set; }
     private readonly List<MixingWaveProvider> _mixers = [];
     private readonly List<MMDevice> _microphoneDevices = [];
     private readonly List<MMDevice> _outputDevices = [];
@@ -108,7 +113,8 @@ public sealed class AudioMixingRouter : IDisposable
 
             for (var index = 0; index < _outputDevices.Count; index++)
             {
-                var mixer = new MixingWaveProvider(_voiceBuffers[index], _musicBuffers[index]);
+                while (_extraBuffers.Count <= index) _extraBuffers.Add(new FloatAudioBuffer(SampleRate * Channels));
+                var mixer = new MixingWaveProvider(_voiceBuffers[index], _musicBuffers[index], _extraBuffers[index]);
                 mixer.SetGains(voiceGain, musicGain, masterGain);
                 mixer.SetMutes(voiceMuted, musicMuted);
                 var player = new WasapiPlayerBuilder()
@@ -128,6 +134,8 @@ public sealed class AudioMixingRouter : IDisposable
                 foreach (var target in musicTargets) target.Write(samples);
             };
 
+            _extraPumpCancellation = new CancellationTokenSource();
+            _ = PumpExtraSourceAsync(_extraPumpCancellation.Token);
             foreach (var player in _players) player.Play();
             foreach (var recorder in _microphoneRecorders) recorder.StartRecording();
             _browserAudioRecorder.StartRecording();
@@ -137,6 +145,28 @@ public sealed class AudioMixingRouter : IDisposable
         {
             Stop();
             throw;
+        }
+    }
+
+    private async Task PumpExtraSourceAsync(CancellationToken cancellationToken)
+    {
+        var buffer = new float[SampleRate * Channels / 20]; // 50 ms
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                var source = ExtraSampleSource;
+                if (source is not null)
+                {
+                    Array.Clear(buffer);
+                    var read = source(buffer);
+                    if (read > 0)
+                        foreach (var target in _extraBuffers) target.Write(buffer.AsSpan(0, Math.Min(read, buffer.Length)));
+                }
+                await Task.Delay(50, cancellationToken);
+            }
+            catch (OperationCanceledException) { break; }
+            catch { await Task.Delay(200, cancellationToken).ContinueWith(_ => { }); }
         }
     }
 
@@ -153,6 +183,8 @@ public sealed class AudioMixingRouter : IDisposable
     public void Stop()
     {
         IsRunning = false;
+        _extraPumpCancellation?.Cancel();
+        _extraPumpCancellation = null;
         foreach (var recorder in _microphoneRecorders)
             try { recorder.StopRecording(); } catch { }
         try { _browserAudioRecorder?.StopRecording(); } catch { }
@@ -175,6 +207,7 @@ public sealed class AudioMixingRouter : IDisposable
         _mixers.Clear();
         _voiceBuffers.Clear();
         _musicBuffers.Clear();
+        _extraBuffers.Clear();
     }
 
     public void Dispose() => Stop();
@@ -184,7 +217,7 @@ public sealed class AudioMixingRouter : IDisposable
         try { resource?.Dispose(); } catch { }
     }
 
-    private sealed class MixingWaveProvider(FloatAudioBuffer voiceBuffer, FloatAudioBuffer musicBuffer) : IWaveProvider
+    private sealed class MixingWaveProvider(FloatAudioBuffer voiceBuffer, FloatAudioBuffer musicBuffer, FloatAudioBuffer extraBuffer) : IWaveProvider
     {
         private float _voiceGain = 1;
         private float _musicGain = 1;
@@ -224,6 +257,7 @@ public sealed class AudioMixingRouter : IDisposable
             float masterGain = Volatile.Read(ref _masterGain);
             float voicePeak = voiceBuffer.MixInto(samples, voiceGain);
             float musicPeak = musicBuffer.MixInto(samples, musicGain);
+            extraBuffer.MixInto(samples, 1f);
             float outputPeak = 0;
 
             for (int i = 0; i < samples.Length; i++)

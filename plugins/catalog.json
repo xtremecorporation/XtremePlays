@@ -1,58 +1,169 @@
 {
-  "schemaVersion": 1,
-  "updatedAt": "2026-11-04",
   "plugins": [
     {
-      "id": "adblock",
-      "name": "AdBlock",
-      "description": "Blocks many advertising requests and page elements. Extension toolbar popups are not shown by WebView2.",
-      "category": "Extensions",
-      "type": "browser-extension",
-      "version": "6.52.0",
-      "publisher": "AdBlock, Inc.",
-      "sourceLabel": "X-TREME curated",
-      "sourceUrl": "https://gitlab.com/eyeo/browser-extensions-and-premium/extensions/extensions",
-      "packageUrl": "https://raw.githubusercontent.com/xtremecorporation/XtremePlays/codex/v2.0.0-plugin-store/packaging/third-party/browser-extensions/AdBlock-6.52.0.zip",
-      "releaseTag": "v2.0.0",
       "assetName": "XtremePlays-Plugin-AdBlock-6.52.0.zip",
-      "sha256": "9EA759C52998A8364D9DD5C5A6BBC8A8C54E0CF1C0A71E11981AAF459F6C9797",
-      "license": "GPL-3.0",
-      "extensionId": "gighmmpiobklfepjocnamgkkbiglidom",
-      "capabilities": ["Browser extension", "Ad and tracker filtering"]
-    },
-    {
-      "id": "adguard-adblocker",
-      "name": "AdGuard AdBlocker",
-      "description": "Filters advertising and tracking requests with AdGuard's browser extension rules.",
-      "category": "Extensions",
-      "type": "browser-extension",
-      "version": "5.5.3.42",
-      "publisher": "AdGuard Software Limited",
-      "sourceLabel": "X-TREME curated",
-      "sourceUrl": "https://github.com/AdguardTeam/AdguardBrowserExtension",
-      "packageUrl": "https://raw.githubusercontent.com/xtremecorporation/XtremePlays/codex/v2.0.0-plugin-store/packaging/third-party/browser-extensions/AdGuard-5.5.3.42.zip",
-      "releaseTag": "v2.0.0",
-      "assetName": "XtremePlays-Plugin-AdGuard-5.5.3.42.zip",
-      "sha256": "86F52A9D84162A7106A892E2369F89C48856276C0DD6111BB1151E1E851FA2A9",
-      "license": "GPL-3.0",
-      "extensionId": "bgnkhhnnamicmpeenaelnjfhikgbkllg",
-      "capabilities": ["Browser extension", "Ad and tracker filtering"]
-    },
-    {
-      "id": "brave-adblock",
-      "name": "Brave Adblock Engine",
-      "description": "Brave's Rust ad-blocking library as an optional network-filter plugin. It is not the Brave browser or its complete Shields feature set.",
+      "capabilities": [
+        "ad-blocking",
+        "popup-blocking",
+        "element-hiding"
+      ],
       "category": "Ad blockers",
-      "type": "native-adblock",
-      "version": "0.13.5",
-      "publisher": "Brave Software",
-      "sourceLabel": "Official Brave source",
-      "sourceUrl": "https://github.com/brave/adblock-rust",
+      "description": "Blocks ads and pop-ups in the in-app browser (YouTube, YouTube Music, Spotify web and other sites).",
+      "id": "adblock",
+      "license": "GPL-3.0",
+      "name": "AdBlock",
+      "pendingAsset": false,
+      "publisher": "eyeo GmbH (AdBlock, Inc.)",
       "releaseTag": "v2.0.0",
-      "assetName": "XtremePlays-Plugin-BraveAdBlock-0.13.5-win-x64.zip",
-      "payloadFile": "xtreme_adblock_bridge.dll",
+      "sha256": null,
+      "sourceUrl": "https://github.com/betafish-inc/adblock-releases",
+      "type": "browser-extension",
+      "version": "6.52.0"
+    },
+    {
+      "assetName": "XtremePlays-Plugin-AdGuard-5.5.3.42.zip",
+      "capabilities": [
+        "ad-blocking",
+        "tracker-blocking",
+        "privacy-filters",
+        "element-hiding"
+      ],
+      "category": "Ad blockers",
+      "description": "Blocks ads, trackers and annoyances in the in-app browser with advanced privacy filters.",
+      "id": "adguard",
+      "license": "GPL-3.0",
+      "name": "AdGuard",
+      "pendingAsset": false,
+      "publisher": "Adguard Software Ltd.",
+      "releaseTag": "v2.0.0",
+      "sha256": null,
+      "sourceUrl": "https://github.com/AdguardTeam/AdguardBrowserExtension",
+      "type": "browser-extension",
+      "version": "5.5.3.42"
+    },
+    {
+      "assetName": "XtremePlays-Plugin-BraveAdblock-0.13.5.zip",
+      "capabilities": [
+        "network-ad-blocking",
+        "tracker-blocking",
+        "easylist",
+        "easyprivacy"
+      ],
+      "category": "Ad blockers",
+      "description": "Native network-level ad/tracker blocking inside X-TREME PLAY'S using Brave's adblock-rust engine with EasyList + EasyPrivacy filter lists. No browser extension needed.",
+      "id": "brave-adblock",
       "license": "MPL-2.0",
-      "capabilities": ["Network request filtering", "EasyList and EasyPrivacy rules"]
+      "name": "Brave Adblock Engine",
+      "pendingAsset": false,
+      "publisher": "Brave Software, Inc.",
+      "releaseTag": "v2.0.0",
+      "sha256": null,
+      "sourceUrl": "https://github.com/brave/adblock-rust",
+      "type": "native-adblock",
+      "version": "0.13.5"
+    },
+    {
+      "assetName": "XtremePlays-Plugin-SponsorBlock-6.1.7.zip",
+      "capabilities": [
+        "youtube",
+        "skip-sponsors",
+        "skip-intro-outro"
+      ],
+      "category": "Extensions",
+      "description": "Skips sponsor segments, intros, outros and other non-music parts inside YouTube videos using a crowdsourced database. Directly useful when listening to music/long mixes on YouTube in the app.",
+      "id": "sponsorblock",
+      "license": "GPL-3.0-or-later",
+      "name": "SponsorBlock",
+      "pendingAsset": true,
+      "publisher": "Ajay Ramachandran (ajayyy)",
+      "releaseTag": null,
+      "sha256": null,
+      "sourceUrl": "https://github.com/ajayyy/SponsorBlock",
+      "type": "browser-extension",
+      "version": "6.1.7"
+    },
+    {
+      "assetName": "XtremePlays-Plugin-ReturnYouTubeDislike-4.1.7.zip",
+      "capabilities": [
+        "youtube",
+        "dislike-count"
+      ],
+      "category": "Extensions",
+      "description": "Shows the dislike count on YouTube videos again, so low-quality uploads/mixes are easy to spot before playing.",
+      "id": "return-youtube-dislike",
+      "license": "GPL-3.0",
+      "name": "Return YouTube Dislike",
+      "pendingAsset": true,
+      "publisher": "Anarios (Dmitry Selivanov) and contributors",
+      "releaseTag": null,
+      "sha256": null,
+      "sourceUrl": "https://github.com/Anarios/return-youtube-dislike",
+      "type": "browser-extension",
+      "version": "4.1.7"
+    },
+    {
+      "assetName": "XtremePlays-Plugin-DeArrow-2.3.10.zip",
+      "capabilities": [
+        "youtube",
+        "clickbait-titles",
+        "thumbnails"
+      ],
+      "category": "Extensions",
+      "description": "Replaces clickbait YouTube titles and thumbnails with crowdsourced accurate ones, making music/video browsing calmer and clearer.",
+      "id": "dearrow",
+      "license": "GPL-3.0",
+      "name": "DeArrow",
+      "pendingAsset": true,
+      "publisher": "Ajay Ramachandran (ajayyy)",
+      "releaseTag": null,
+      "sha256": null,
+      "sourceUrl": "https://github.com/ajayyy/DeArrow",
+      "type": "browser-extension",
+      "version": "2.3.10"
+    },
+    {
+      "assetName": "XtremePlays-Plugin-Downloads-pending.zip",
+      "capabilities": [
+        "download",
+        "offline-playback",
+        "youtube",
+        "facebook",
+        "audio-extract"
+      ],
+      "category": "Tools",
+      "description": "Download music/video from YouTube, Facebook and other supported sites for offline playback in the Downloads section. Installing this tool enables the Downloads section in the app.",
+      "id": "xtreme-downloads",
+      "license": "Unlicense (yt-dlp) + LGPL-2.1-or-later / GPL depending on FFmpeg build",
+      "name": "Downloads (yt-dlp + FFmpeg)",
+      "pendingAsset": true,
+      "publisher": "X-TREME CORPORATION (packaging) - yt-dlp contributors, FFmpeg project",
+      "releaseTag": null,
+      "sha256": null,
+      "sourceUrl": "https://github.com/yt-dlp/yt-dlp",
+      "type": "tool",
+      "version": "pending",
+      "payloadFile": "yt-dlp.exe"
+    },
+    {
+      "assetName": "XtremePlays-SfxPack-Example-0.0.0.zip",
+      "capabilities": [
+        "sfx",
+        "soundboard"
+      ],
+      "category": "SFX",
+      "description": "Example structure for an SFX sound pack. Real packs will be published by Rayhan/moderators as zip assets on GitHub; installing a pack adds its sounds to the SFX section.",
+      "id": "sfx-pack-example",
+      "license": "Per-pack (each pack must state its own license; only sounds we have the right to redistribute)",
+      "name": "SFX Pack (Example - coming soon)",
+      "pendingAsset": true,
+      "publisher": "X-TREME CORPORATION / moderators",
+      "releaseTag": null,
+      "sha256": null,
+      "sourceUrl": "https://github.com/xtremecorporation/XtremePlays",
+      "type": "sfx-pack",
+      "version": "0.0.0"
     }
-  ]
+  ],
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-20"
 }

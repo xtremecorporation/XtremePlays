@@ -32,6 +32,7 @@ public sealed class PluginCatalogEntry
     public string License { get; set; } = string.Empty;
     public List<string> Capabilities { get; set; } = [];
     public string? ExtensionId { get; set; }
+    public bool PendingAsset { get; set; }
 }
 
 public sealed record ResolvedPluginPackage(Uri DownloadUri, string Sha256, long? Size);
@@ -43,6 +44,8 @@ public static class PluginCatalogService
     public const string CategoryAdBlockers = "Ad blockers";
     public const string CategoryMusic = "Music";
     public const string CategoryTools = "Tools";
+    public const string CategorySfx = "SFX";
+    public static string LastLoadSource { get; private set; } = "not loaded";
     private const int MaximumCatalogBytes = 2 * 1024 * 1024;
     private static readonly HttpClient Client = CreateClient();
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -75,6 +78,7 @@ public static class PluginCatalogService
             }
 
             var catalog = Parse(output.ToArray());
+            LastLoadSource = "live from GitHub";
             Directory.CreateDirectory(AppPaths.PluginsDirectory);
             await File.WriteAllBytesAsync(AppPaths.PluginCatalogCachePath, output.ToArray(), cancellationToken);
             return catalog;
@@ -90,6 +94,7 @@ public static class PluginCatalogService
             {
                 var file = new FileInfo(AppPaths.PluginCatalogCachePath);
                 if (file.Length <= MaximumCatalogBytes)
+                    LastLoadSource = "saved copy (offline)";
                     return Parse(await File.ReadAllBytesAsync(file.FullName, cancellationToken));
             }
         }
@@ -116,6 +121,7 @@ public static class PluginCatalogService
 
             var bytes = output.ToArray();
             var catalog = Parse(bytes);
+            LastLoadSource = "built-in copy";
             Directory.CreateDirectory(AppPaths.PluginsDirectory);
             await File.WriteAllBytesAsync(AppPaths.PluginCatalogCachePath, bytes, cancellationToken);
             return catalog;
@@ -180,7 +186,7 @@ public static class PluginCatalogService
     {
         var catalog = JsonSerializer.Deserialize<PluginCatalog>(bytes, JsonOptions)
                       ?? throw new InvalidDataException("The plugin catalog is empty.");
-        if (catalog.SchemaVersion != 1 || catalog.Plugins.Count > 500)
+        if (catalog.SchemaVersion is not (1 or 2) || catalog.Plugins.Count > 500)
             throw new InvalidDataException("The plugin catalog uses an unsupported format.");
 
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -193,9 +199,9 @@ public static class PluginCatalogService
             if (string.IsNullOrWhiteSpace(plugin.Name) || plugin.Name.Length > 120 ||
                 string.IsNullOrWhiteSpace(plugin.Description) || plugin.Description.Length > 800)
                 throw new InvalidDataException($"Plugin '{plugin.Id}' has invalid display information.");
-            if (plugin.Type is not ("browser-extension" or "native-adblock"))
+            if (plugin.Type is not ("browser-extension" or "native-adblock" or "sfx-pack" or "tool"))
                 throw new InvalidDataException($"Plugin '{plugin.Id}' has an unsupported plugin type.");
-            if (plugin.Category is not (CategoryExtensions or CategoryAdBlockers or CategoryMusic or CategoryTools))
+            if (plugin.Category is not (CategoryExtensions or CategoryAdBlockers or CategoryMusic or CategoryTools or CategorySfx))
                 throw new InvalidDataException($"Plugin '{plugin.Id}' has an unsupported category.");
             if (string.IsNullOrWhiteSpace(plugin.Version) || plugin.Version.Length > 40)
                 throw new InvalidDataException($"Plugin '{plugin.Id}' has an invalid version.");

@@ -4,13 +4,13 @@
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="X-TREME PLAY'S · Your Music, Your Space, Your Play"
         Icon="pack://application:,,,/Assets/XtremePlays.ico"
-        Width="1180" Height="760" MinWidth="920" MinHeight="600"
+        Width="1180" Height="760" MinWidth="760" MinHeight="560" SizeChanged="ShellWindow_SizeChanged"
         WindowStartupLocation="CenterScreen" ResizeMode="CanResize"
         Background="{DynamicResource AppBackgroundBrush}"
         FontFamily="Segoe UI Variable Text, Segoe UI"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         Loaded="Window_Loaded" Closing="Window_Closing">
-    <Grid x:Name="RootGrid" Margin="18">
+    <Grid x:Name="RootGrid" Margin="16" MaxWidth="1440" HorizontalAlignment="Stretch">
         <Grid.RowDefinitions>
             <RowDefinition x:Name="HeaderRow" Height="Auto" />
             <RowDefinition Height="*" />
@@ -49,14 +49,17 @@
                 <DockPanel LastChildFill="False">
                     <TextBlock DockPanel.Dock="Top" Text="YOUR SPACE" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource MutedTextBrush}" Margin="10,8,0,8" />
                     <StackPanel DockPanel.Dock="Top">
-                        <Button Tag="Home" Click="NavigationItem_Click" Background="{DynamicResource NavigationActiveBrush}" AutomationProperties.Name="Open Home"><StackPanel Orientation="Horizontal"><TextBlock Text="⌂" FontSize="17" Width="26" /><TextBlock Text="Home" VerticalAlignment="Center" /></StackPanel></Button>
-                        <Button Tag="YouTube" Click="NavigationItem_Click" AutomationProperties.Name="Open YouTube"><StackPanel Orientation="Horizontal"><TextBlock Text="▶" FontSize="14" Width="26" /><TextBlock Text="YouTube" VerticalAlignment="Center" /></StackPanel></Button>
-                        <Button Tag="YouTube Music" Click="NavigationItem_Click" AutomationProperties.Name="Open YouTube Music"><StackPanel Orientation="Horizontal"><TextBlock Text="♫" FontSize="17" Width="26" /><TextBlock Text="YouTube Music" VerticalAlignment="Center" /></StackPanel></Button>
-                        <Button Tag="Spotify" Click="NavigationItem_Click" AutomationProperties.Name="Open Spotify"><StackPanel Orientation="Horizontal"><TextBlock Text="●" FontSize="15" Width="26" /><TextBlock Text="Spotify" VerticalAlignment="Center" /></StackPanel></Button>
-                        <Button Tag="Bookmarks" Click="NavigationItem_Click" AutomationProperties.Name="Open Bookmarks"><StackPanel Orientation="Horizontal"><TextBlock Text="☆" FontSize="18" Width="26" /><TextBlock Text="Bookmarks" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="Home" Click="NavigationItem_Click" AutomationProperties.Name="Open Home"><StackPanel Orientation="Horizontal"><TextBlock Text="⌂" FontSize="16" Width="26" /><TextBlock Text="Home" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="SFX" Click="NavigationItem_Click" AutomationProperties.Name="Open SFX"><StackPanel Orientation="Horizontal"><TextBlock Text="♪" FontSize="16" Width="26" /><TextBlock Text="SFX" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="YouTube" Click="NavigationItem_Click" AutomationProperties.Name="Open YouTube"><StackPanel Orientation="Horizontal"><TextBlock Text="▶" FontSize="16" Width="26" /><TextBlock Text="YouTube" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="YouTube Music" Click="NavigationItem_Click" AutomationProperties.Name="Open YouTube Music"><StackPanel Orientation="Horizontal"><TextBlock Text="♫" FontSize="16" Width="26" /><TextBlock Text="YouTube Music" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="Spotify" Click="NavigationItem_Click" AutomationProperties.Name="Open Spotify"><StackPanel Orientation="Horizontal"><TextBlock Text="●" FontSize="16" Width="26" /><TextBlock Text="Spotify" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="Bookmarks" Click="NavigationItem_Click" AutomationProperties.Name="Open Bookmarks"><StackPanel Orientation="Horizontal"><TextBlock Text="☆" FontSize="16" Width="26" /><TextBlock Text="Bookmarks" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="Downloads" Click="NavigationItem_Click" AutomationProperties.Name="Open Downloads"><StackPanel Orientation="Horizontal"><TextBlock Text="↓" FontSize="16" Width="26" /><TextBlock Text="Downloads" VerticalAlignment="Center" /></StackPanel></Button>
                         <Separator Margin="8,12" Background="{DynamicResource SubtleBorderBrush}" />
-                        <Button Tag="Plugins" Click="NavigationItem_Click" AutomationProperties.Name="Open Plugins"><StackPanel Orientation="Horizontal"><TextBlock Text="✦" FontSize="17" Width="26" Foreground="{DynamicResource AccentPurpleBrush}" /><TextBlock Text="Plugins" VerticalAlignment="Center" /></StackPanel></Button>
-                        <Button Tag="Audio Sharing" Click="NavigationItem_Click" AutomationProperties.Name="Open Audio Sharing"><StackPanel Orientation="Horizontal"><TextBlock Text="◉" FontSize="16" Width="26" /><TextBlock Text="Audio Sharing" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="Audio Sharing" Click="NavigationItem_Click" AutomationProperties.Name="Open Audio"><StackPanel Orientation="Horizontal"><TextBlock Text="◉" FontSize="16" Width="26" /><TextBlock Text="Audio" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="Plugins" Click="NavigationItem_Click" AutomationProperties.Name="Open Plugins"><StackPanel Orientation="Horizontal"><TextBlock Text="✦" FontSize="16" Width="26" /><TextBlock Text="Plugins" VerticalAlignment="Center" /></StackPanel></Button>
+                        <Button Tag="Appearance" Click="NavigationItem_Click" AutomationProperties.Name="Open Appearance"><StackPanel Orientation="Horizontal"><TextBlock Text="◐" FontSize="16" Width="26" /><TextBlock Text="Appearance" VerticalAlignment="Center" /></StackPanel></Button>
                         <Button Tag="Settings" Click="NavigationItem_Click" AutomationProperties.Name="Open Settings"><StackPanel Orientation="Horizontal"><TextBlock Text="⚙" FontSize="16" Width="26" /><TextBlock Text="Settings" VerticalAlignment="Center" /></StackPanel></Button>
                         <Button Tag="About" Click="NavigationItem_Click" AutomationProperties.Name="Open About"><StackPanel Orientation="Horizontal"><TextBlock Text="ⓘ" FontSize="16" Width="26" /><TextBlock Text="About" VerticalAlignment="Center" /></StackPanel></Button>
                     </StackPanel>
@@ -268,7 +271,7 @@
                         <TextBlock Text="PREFERENCES &amp; PRIVACY" Foreground="{DynamicResource AccentGreenBrush}" FontSize="11" FontWeight="Bold" /><TextBlock Text="Settings" Foreground="{DynamicResource MainTextBrush}" FontSize="28" FontWeight="SemiBold" Margin="0,5,0,0" />
                         <Border Background="{DynamicResource SecondarySurfaceBrush}" CornerRadius="14" Padding="17" Margin="0,20,0,10"><StackPanel>
                             <TextBlock Text="Appearance" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,8" />
-                            <CheckBox x:Name="DarkThemeCheckBox" Content="Use dark theme" Foreground="{DynamicResource SecondaryTextBrush}" Checked="PreferencesChanged" Unchecked="PreferencesChanged" Padding="2,6" />
+                            <TextBlock Text="Theme, palette, glow and animation live in Appearance." Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,2,0,6" />
                             <CheckBox x:Name="AlwaysOnTopCheckBox" Content="Keep this window above other windows" Foreground="{DynamicResource SecondaryTextBrush}" Checked="PreferencesChanged" Unchecked="PreferencesChanged" Padding="2,6" />
                             <Button Content="Open compact window" Click="ToggleCompactMode_Click" HorizontalAlignment="Left" Background="{DynamicResource SubtleBlueBrush}" Margin="0,7,0,0" />
                         </StackPanel></Border>
@@ -325,21 +328,21 @@
                                     <Grid Width="76" Height="76" VerticalAlignment="Center">
                                         <Ellipse x:Name="DeveloperAvatarCircle" AutomationProperties.Name="Abu Rayhan profile photo">
                                             <Ellipse.Fill>
-                                                <ImageBrush ImageSource="/Assets/DeveloperAvatar.jpg" Viewbox="0.11,0.30,0.61,0.456" ViewboxUnits="RelativeToBoundingBox" Viewport="0,0,1,1" ViewportUnits="RelativeToBoundingBox" Stretch="UniformToFill" />
+                                                <ImageBrush x:Name="DeveloperAvatarBrush" ImageSource="/Assets/DeveloperAvatar.jpg" Viewbox="0.11,0.30,0.61,0.456" ViewboxUnits="RelativeToBoundingBox" Viewport="0,0,1,1" ViewportUnits="RelativeToBoundingBox" Stretch="UniformToFill" />
                                             </Ellipse.Fill>
                                         </Ellipse>
                                     </Grid>
                                     <StackPanel Grid.Column="2" VerticalAlignment="Center">
                                         <TextBlock Text="DEVELOPED BY" Foreground="{DynamicResource AccentGreenBrush}" FontSize="10" FontWeight="Bold" />
                                         <TextBlock Text="Abu Rayhan" Foreground="{DynamicResource MainTextBrush}" FontSize="21" FontWeight="SemiBold" Margin="0,3,0,0" />
-                                        <TextBlock Text="X-TREME CORPORATION" Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,2,0,0" />
+                                        <Button Tag="https://xtcorp.pro.bd/" Click="OpenDeveloperLink_Click" Background="Transparent" BorderThickness="0" Padding="0" HorizontalAlignment="Left" AutomationProperties.Name="Open X-TREME CORPORATION website"><TextBlock Text="X-TREME CORPORATION" Foreground="{DynamicResource AccentCyanBrush}" FontSize="12" Margin="0,2,0,0" /></Button>
                                     </StackPanel>
                                 </Grid>
                             </Border>
 
                             <TextBlock Text="CONNECT WITH ME" Foreground="{DynamicResource MutedTextBrush}" FontSize="10" FontWeight="Bold" Margin="2,18,0,8" />
                             <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="10" /><ColumnDefinition Width="*" /><ColumnDefinition Width="10" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="8" /><ColumnDefinition Width="*" /><ColumnDefinition Width="8" /><ColumnDefinition Width="*" /><ColumnDefinition Width="8" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                 <Button Tag="https://www.facebook.com/imaburayhan10x" Click="OpenDeveloperLink_Click" Background="{DynamicResource PaleMintBrush}" Padding="12,10" AutomationProperties.Name="Open Abu Rayhan's Facebook profile">
                                     <StackPanel><TextBlock Text="Facebook" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" /><TextBlock Text="imaburayhan10x" Foreground="{DynamicResource MutedTextBrush}" FontSize="10" Margin="0,3,0,0" /></StackPanel>
                                 </Button>
@@ -349,9 +352,105 @@
                                 <Button Grid.Column="4" Tag="https://github.com/xtremecorporation" Click="OpenDeveloperLink_Click" Background="{DynamicResource PaleMintBrush}" Padding="12,10" AutomationProperties.Name="Open X-TREME CORPORATION on GitHub">
                                     <StackPanel><TextBlock Text="GitHub" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" /><TextBlock Text="xtremecorporation" Foreground="{DynamicResource MutedTextBrush}" FontSize="10" Margin="0,3,0,0" /></StackPanel>
                                 </Button>
+                                <Button Grid.Column="6" Tag="https://xtcorp.pro.bd/" Click="OpenDeveloperLink_Click" Background="{DynamicResource SubtleBlueBrush}" Padding="12,10" AutomationProperties.Name="Open X-TREME CORPORATION website"><StackPanel><TextBlock Text="X-TREME" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" /><TextBlock Text="xtcorp.pro.bd" Foreground="{DynamicResource MutedTextBrush}" FontSize="10" Margin="0,3,0,0" /></StackPanel></Button>
                             </Grid>
                         </StackPanel>
                     </ScrollViewer>
+                </Border>
+
+                
+                <Border x:Name="AppearancePanel" Background="{DynamicResource SurfaceBrush}" CornerRadius="18" Padding="28" Visibility="Collapsed">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel MaxWidth="720" HorizontalAlignment="Center">
+                            <TextBlock Text="Appearance" Foreground="{DynamicResource MainTextBrush}" FontSize="24" FontWeight="SemiBold" />
+                            <TextBlock Text="Dark or light, colour palette, glow and animation — the whole app follows." Foreground="{DynamicResource MutedTextBrush}" Margin="0,6,0,20" TextWrapping="Wrap" />
+                            <TextBlock Text="THEME PALETTE" Foreground="{DynamicResource MutedTextBrush}" FontSize="10" FontWeight="Bold" Margin="0,0,0,8" />
+                            <ComboBox x:Name="PaletteSelector" SelectionChanged="PaletteSelector_SelectionChanged" MinHeight="44" AutomationProperties.Name="Theme palette">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="14" Height="14" Fill="{Binding PrimaryBrush}" Margin="0,0,4,0" />
+                                            <Ellipse Width="14" Height="14" Fill="{Binding SecondaryBrush}" Margin="0,0,4,0" />
+                                            <Ellipse Width="14" Height="14" Fill="{Binding TertiaryBrush}" Margin="0,0,10,0" />
+                                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <CheckBox x:Name="DarkThemeCheckBox" Content="Dark mode" Foreground="{DynamicResource SecondaryTextBrush}" Checked="PreferencesChanged" Unchecked="PreferencesChanged" Padding="2,6" Margin="0,16,0,0" />
+                            <CheckBox x:Name="AnimationsCheckBox" Content="Animations" Foreground="{DynamicResource SecondaryTextBrush}" Checked="AppearanceChanged" Unchecked="AppearanceChanged" Padding="2,6" />
+                            <CheckBox x:Name="MiniPlayerCheckBox" Content="Floating mini player when minimized" Foreground="{DynamicResource SecondaryTextBrush}" Checked="AppearanceChanged" Unchecked="AppearanceChanged" Padding="2,6" />
+                            <TextBlock Text="Neon glow intensity" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" Margin="0,16,0,6" />
+                            <Slider x:Name="GlowSlider" Minimum="0" Maximum="100" Value="65" ValueChanged="GlowSlider_ValueChanged" AutomationProperties.Name="Neon glow intensity" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+
+                <Border x:Name="SfxPanel" Background="{DynamicResource SurfaceBrush}" CornerRadius="18" Padding="28" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="SFX" Foreground="{DynamicResource MainTextBrush}" FontSize="24" FontWeight="SemiBold" />
+                            <TextBlock Text="Sound effects mixed with your voice and music through the bridge. Add your own files or download packs from Plugins." Foreground="{DynamicResource MutedTextBrush}" Margin="0,6,0,16" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,16">
+                            <Button Content="＋ Add New SFX" Click="AddSfx_Click" Background="{DynamicResource AccentPurpleBrush}" Foreground="White" Margin="0,0,8,0" />
+                            <Button Content="Download from Plugins" Click="DownloadSfxFromPlugins_Click" Background="{DynamicResource SubtleBlueBrush}" Margin="0,0,8,0" />
+                            <Button Content="Stop all" Click="StopAllSfx_Click" />
+                        </StackPanel>
+                        <ListBox x:Name="SfxList" Grid.Row="2" Background="Transparent" BorderThickness="0" AutomationProperties.Name="Sound effects">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,2">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <StackPanel><TextBlock Text="{Binding Name}" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" /><TextBlock Text="{Binding PackName}" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" /></StackPanel>
+                                        <Button Grid.Column="1" Content="▶ Play" Tag="{Binding}" Click="PlaySfx_Click" Padding="12,6" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <StackPanel Grid.Row="3" Margin="0,16,0,0">
+                            <TextBlock Text="SFX volume" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" Margin="0,0,0,6" />
+                            <Slider x:Name="SfxVolumeSlider" Minimum="0" Maximum="200" Value="100" ValueChanged="SfxVolumeSlider_ValueChanged" AutomationProperties.Name="SFX volume" />
+                            <TextBlock x:Name="SfxStatusText" Text="" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="DownloadsPanel" Background="{DynamicResource SurfaceBrush}" CornerRadius="18" Padding="28" Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="Downloads" Foreground="{DynamicResource MainTextBrush}" FontSize="24" FontWeight="SemiBold" />
+                            <TextBlock Text="Music you download stays on this PC and plays offline, including through the audio bridge." Foreground="{DynamicResource MutedTextBrush}" Margin="0,6,0,16" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border x:Name="DownloadsPluginPrompt" Grid.Row="1" Background="{DynamicResource SecondarySurfaceBrush}" CornerRadius="14" Padding="16" Margin="0,0,0,16" Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="Install the Downloads plugin to enable downloading." Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <Button Content="Get it from Plugins · Tools" Click="GetDownloadsPlugin_Click" HorizontalAlignment="Left" Margin="0,10,0,0" Background="{DynamicResource AccentPurpleBrush}" Foreground="White" />
+                            </StackPanel>
+                        </Border>
+                        <Grid x:Name="DownloadsToolsRow" Grid.Row="1" Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBox x:Name="DownloadUrlBox" VerticalContentAlignment="Center" Padding="11,8" AutomationProperties.Name="Music link to download" ToolTip="Paste a YouTube, Facebook or other music link" />
+                            <Button Grid.Column="1" Content="Download" Click="DownloadMusic_Click" Margin="8,0,0,0" Background="{DynamicResource PaleMintBrush}" />
+                        </Grid>
+                        <ListBox x:Name="DownloadsList" Grid.Row="2" Background="Transparent" BorderThickness="0" AutomationProperties.Name="Downloaded music">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,2">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <StackPanel><TextBlock Text="{Binding Title}" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" /><TextBlock Text="{Binding SourceUrl}" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" TextTrimming="CharacterEllipsis" /></StackPanel>
+                                        <Button Grid.Column="1" Content="▶ Play" Tag="{Binding}" Click="PlayDownload_Click" Padding="12,6" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,16,0,0">
+                            <Button x:Name="DownloadsPlayPauseButton" Content="Play / Pause" Click="DownloadsPlayPause_Click" Margin="0,0,8,0" />
+                            <TextBlock x:Name="DownloadsStatusText" Text="" Foreground="{DynamicResource MutedTextBrush}" FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
                 </Border>
 
                 <Border x:Name="ExtensionsPanel" Background="{DynamicResource SurfaceBrush}" CornerRadius="18" Padding="26" Visibility="Collapsed">
