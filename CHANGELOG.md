@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.0.1
+
+- SFX board fixes: clicking anywhere on a sound card plays it (favourite
+  and Remove buttons still act on their own), and the play button shows a
+  playing state while that sound is audible, reverting when it finishes.
+- You always hear your own SFX: with audio sharing live and Monitor on but
+  no monitor device chosen, the app now monitors on your real default
+  output (never the virtual cable), and local SFX/Downloads playback picks
+  a real speaker/headphone instead of blindly following a Windows default
+  that points at VB-CABLE.
+- Bangla Dialogue SFX packs 1–6 (113 dialogue clips, Bangla names) are live
+  in Plugins → SFX through the dynamic catalog — no app update was needed
+  for the packs themselves.
+- SFX play diagnostics are written to the step log (sound, sharing and
+  monitor state) so silent-playback reports can be traced.
+
 ## 3.0.0
 
 Aurora Stage — a brand-new app. New frontend, new backend, same features

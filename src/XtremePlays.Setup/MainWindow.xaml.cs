@@ -30,7 +30,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         InstallPathText.Text = InstallDirectory;
         InstallVersionText.Text =
-            $"Version {typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "3.0.0"} · x64";
+            $"Version {typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "3.0.1"} · x64";
         DriverNoticeText.Text = InstallerOperations.ReadDriverNotice();
         DriverStatusText.Text = InstallerOperations.IsDriverServicePresent()
             ? "VB-CABLE is already installed on this PC — it will be skipped."

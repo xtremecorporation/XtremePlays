@@ -363,7 +363,7 @@ public static class PluginPackageInstaller
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.0");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.1");
         return client;
     }
 }

@@ -11,6 +11,7 @@ public sealed class LocalMonitorPlayer : IDisposable
 {
     private readonly ISampleSource[] _sources;
     private WasapiPlayer? _player;
+    private MMDevice? _device;
     private float _peak;
 
     public LocalMonitorPlayer(IReadOnlyList<ISampleSource> sources) => _sources = sources.ToArray();
@@ -22,7 +23,13 @@ public sealed class LocalMonitorPlayer : IDisposable
         if (_player is not null) return;
         try
         {
-            _player = new WasapiPlayerBuilder().WithSharedMode().WithLatency(100).Build();
+            _device = AudioEndpointDiscovery.OpenAudibleRenderDevice();
+            var builder = new WasapiPlayerBuilder().WithSharedMode().WithLatency(100);
+            if (_device is not null) builder.WithDevice(_device);
+            _player = builder.Build();
+            CrashLog.Step(_device is null
+                ? "LocalMonitor started on system default output"
+                : $"LocalMonitor started on '{_device.FriendlyName}'");
             _player.Init(new PullProvider(_sources, peak => Volatile.Write(ref _peak, peak)));
             _player.Play();
         }
@@ -38,6 +45,8 @@ public sealed class LocalMonitorPlayer : IDisposable
         try { _player?.Stop(); } catch { }
         try { _player?.Dispose(); } catch { }
         _player = null;
+        try { _device?.Dispose(); } catch { }
+        _device = null;
         Volatile.Write(ref _peak, 0);
     }
 

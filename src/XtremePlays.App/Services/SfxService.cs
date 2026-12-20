@@ -44,6 +44,14 @@ public sealed class SfxService : ISampleSource, IDisposable
         set => Volatile.Write(ref _volume, Math.Clamp(value, 0f, 2f));
     }
     public bool HasActiveSounds { get { lock (_gate) return _voices.Count > 0; } }
+    public bool IsPlaying(string id)
+    {
+        lock (_gate) return _voices.Any(v => v.SoundId == id);
+    }
+    public IReadOnlyCollection<string> ActiveSoundIds
+    {
+        get { lock (_gate) return _voices.Select(v => v.SoundId).Distinct().ToArray(); }
+    }
     public float PeakLevel => Volatile.Read(ref _peak);
 
     public void Refresh()
@@ -112,7 +120,7 @@ public sealed class SfxService : ISampleSource, IDisposable
         lock (_gate) sound = _sounds.FirstOrDefault(s => s.Id == id);
         if (sound is null || !File.Exists(sound.FilePath)) return false;
         Voice voice;
-        try { voice = new Voice(sound.FilePath, Math.Clamp(sound.Volume, 0f, 2f)); }
+        try { voice = new Voice(sound.Id, sound.FilePath, Math.Clamp(sound.Volume, 0f, 2f)); }
         catch { return false; }
         lock (_gate)
         {
@@ -195,8 +203,10 @@ public sealed class SfxService : ISampleSource, IDisposable
         private readonly ISampleProvider _normalized;
         private readonly float _volume;
         private float[] _scratch = [];
-        public Voice(string filePath, float volume)
+        public string SoundId { get; }
+        public Voice(string soundId, string filePath, float volume)
         {
+            SoundId = soundId;
             _reader = new AudioFileReader(filePath);
             _normalized = NormalizeToMixFormat(_reader);
             _volume = volume;

@@ -760,9 +760,22 @@ public partial class ShellWindow
                 try { browserPid = webView.CoreWebView2.BrowserProcessId; } catch { }
             }
             _localMonitor.Stop(); // one consumer pulls local sources at a time
+            // Monitor on but nothing selected: hear yourself on the real
+            // default output instead of silence (SFX/music stay audible).
+            var monitorIds = _prefs.MonitorEnabled ? _prefs.MonitorOutputIds : [];
+            if (_prefs.MonitorEnabled && monitorIds.Count == 0)
+            {
+                var audible = AudioEndpointDiscovery.ResolveAudibleRenderEndpoint(
+                    _prefs.SelectedAudioOutputId);
+                if (audible is not null)
+                {
+                    monitorIds = [audible.Id];
+                    CrashLog.Step($"Sharing monitor auto-selected '{audible.Name}'");
+                }
+            }
             await _router.StartAsync(
                 _prefs.SelectedMicrophoneIds, _prefs.SelectedAudioOutputId,
-                _prefs.MonitorEnabled ? _prefs.MonitorOutputIds : [],
+                monitorIds,
                 browserPid,
                 _prefs.VoiceVolumePercent / 100f, _prefs.MusicVolumePercent / 100f,
                 _prefs.MasterVolumePercent / 100f,

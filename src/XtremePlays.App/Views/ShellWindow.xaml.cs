@@ -337,7 +337,7 @@ public partial class ShellWindow : Window
         ["plugins"] = ("Plugins & AdBlock", "Curated, checksum-verified"),
         ["appearance"] = ("Appearance", "12 palettes, glass and glow — live"),
         ["settings"] = ("Settings", "App behaviour and data"),
-        ["about"] = ("About", "X-TREME PLAY'S 3.0.0 · Aurora Stage"),
+        ["about"] = ("About", "X-TREME PLAY'S 3.0.1 · Aurora Stage"),
     };
 
     private void ShowPanel(string key)

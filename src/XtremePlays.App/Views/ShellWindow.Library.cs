@@ -13,6 +13,8 @@ namespace XtremePlays.App.Views;
 public partial class ShellWindow
 {
     private string _sfxCategory = "All";
+    private readonly Dictionary<string, Button> _sfxPlayButtons = [];
+    private bool _sfxStateHooked;
     private DownloadProgressEventArgs? _downloadProgress;
 
     // ------------------------------------------------------------ SFX
@@ -24,12 +26,33 @@ public partial class ShellWindow
     private void PlaySfx(SfxSound sound)
     {
         if (!_sharing && !_localMonitor.IsRunning) _localMonitor.Start();
+        CrashLog.Step(
+            $"SFX play '{sound.Name}' sharing={_sharing} monitorRunning={_localMonitor.IsRunning}");
         if (!_sfx.Play(sound.Id))
             ShowToast($"Could not play {sound.Name}. The file may be missing or unsupported.");
+        UpdateSfxPlayButtons();
+    }
+
+    private void UpdateSfxPlayButtons()
+    {
+        foreach (var (id, button) in _sfxPlayButtons)
+        {
+            var playing = _sfx.IsPlaying(id);
+            button.Content = playing ? "■" : "▶";
+            button.Opacity = playing ? 0.75 : 1;
+            button.ToolTip = playing ? "Playing…" : "Play";
+        }
     }
 
     private void BuildSfxPanel()
     {
+        if (!_sfxStateHooked)
+        {
+            _sfxStateHooked = true;
+            _sfx.PlaybackStateChanged += (_, _) =>
+                Dispatcher.BeginInvoke(UpdateSfxPlayButtons);
+        }
+        _sfxPlayButtons.Clear();
         SfxContent.Children.Clear();
         var categories = new WrapPanel();
         foreach (var category in new[] { "All", "Reactions", "Gaming", "Memes", "Nature", "Custom", "Favourites" })
@@ -65,6 +88,7 @@ public partial class ShellWindow
                 Width = 40, Height = 40, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Left
             };
             play.Click += (_, _) => PlaySfx(sound);
+            _sfxPlayButtons[sound.Id] = play;
             header.Children.Add(play);
             var favourite = _prefs.FavoriteSfxIds.Contains(sound.Id);
             var heart = CompactIconBtn(Btn(favourite ? "♥" : "♡", () =>
@@ -96,6 +120,17 @@ public partial class ShellWindow
                 panel.Children.Add(remove);
             }
             var card = CompactCard(panel, width: 248, padding: 14);
+            card.Cursor = System.Windows.Input.Cursors.Hand;
+            card.MouseLeftButtonUp += (_, e) =>
+            {
+                // Whole card plays, except clicks on its buttons
+                // (play / favourite / remove handle themselves).
+                for (var node = e.OriginalSource as DependencyObject;
+                     node is not null && node != card;
+                     node = VisualTreeHelper.GetParent(node))
+                    if (node is Button) return;
+                PlaySfx(sound);
+            };
             card.MinHeight = 128;
             card.Margin = new Thickness(0, 0, 10, 10);
             grid.Children.Add(card);
@@ -122,6 +157,7 @@ public partial class ShellWindow
         volumeRow.Children.Add(slider);
         footer.Children.Add(volumeRow);
         SfxContent.Children.Add(CompactCard(footer));
+        UpdateSfxPlayButtons();
     }
 
     private void ImportSfx()
