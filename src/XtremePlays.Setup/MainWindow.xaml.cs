@@ -87,7 +87,7 @@ public partial class MainWindow : Window
                 }
             }
 
-            _driverReady &= InstallerOperations.IsDriverServicePresent();
+            _driverReady = InstallerOperations.IsDriverServicePresent();
 
             if (!IsWebViewRuntimeInstalled())
             {
