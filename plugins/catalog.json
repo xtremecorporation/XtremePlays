@@ -145,7 +145,7 @@
             "pendingAsset": false,
             "publisher": "X-TREME CORPORATION (packaging) - yt-dlp contributors, FFmpeg project",
             "releaseTag": "v3.0.0",
-            "sha256": "3D9F7E1374758F1CF01E9B06DF173CF00379CF4A506AD891052C69640DEC8BF4",
+            "sha256": "F69580BB1F794FBD24C652E364F5898762F8E09A31D981FC4290F1FF0D2B6200",
             "sourceUrl": "https://github.com/yt-dlp/yt-dlp",
             "type": "tool",
             "version": "2026.12.12"
