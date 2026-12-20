@@ -14,3 +14,8 @@ artifacts/
 !packaging/third-party/browser-extensions/AdGuard-5.5.3.42.zip
 .installer-staging/
 /native/xtreme_adblock_bridge/target/
+
+backup-v2/
+
+backup*/
+xt-plays-*.zip

@@ -1,18 +1,20 @@
-using System.Runtime.InteropServices;
+using System.IO;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Threading;
+using XtremePlays.App.Views;
 
 namespace XtremePlays.App.Services;
 
-internal sealed class SingleInstanceCoordinator : IDisposable
+/// <summary>One instance per Windows user session. A second launch signals
+/// the first to show its window (or mini pill) and exits.</summary>
+public sealed class SingleInstanceCoordinator : IDisposable
 {
     private readonly Mutex _mutex;
     private readonly EventWaitHandle _activateEvent;
-    private readonly ManualResetEvent _stopEvent = new(false);
-    private Thread? _listener;
-    private bool _disposed;
+    private RegisteredWaitHandle? _waitHandle;
 
     private SingleInstanceCoordinator(Mutex mutex, EventWaitHandle activateEvent)
     {
@@ -22,117 +24,34 @@ internal sealed class SingleInstanceCoordinator : IDisposable
 
     public static SingleInstanceCoordinator? TryAcquireOrActivate()
     {
-        var userId = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
-        var mutexName = $@"Local\XtremePlays-{userId}";
-        var activationName = $"{mutexName}-Activate";
-        var mutex = new Mutex(initiallyOwned: false, mutexName);
-
-        bool ownsMutex;
-        try
+        var sid = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sid)))[..16];
+        var mutex = new Mutex(initiallyOwned: true, $@"Local\XtremePlays-{hash}", out var createdNew);
+        var activate = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\XtremePlays-Activate-{hash}");
+        if (!createdNew)
         {
-            ownsMutex = mutex.WaitOne(0);
-        }
-        catch (AbandonedMutexException)
-        {
-            ownsMutex = true;
-        }
-
-        if (!ownsMutex)
-        {
+            try { activate.Set(); } catch { }
+            activate.Dispose();
             mutex.Dispose();
-            NotifyPrimaryInstance(activationName);
             return null;
         }
-
-        try
-        {
-            var activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activationName);
-            return new SingleInstanceCoordinator(mutex, activateEvent);
-        }
-        catch
-        {
-            mutex.ReleaseMutex();
-            mutex.Dispose();
-            throw;
-        }
+        return new SingleInstanceCoordinator(mutex, activate);
     }
 
-    public void StartListening(Dispatcher dispatcher, Func<Window?> getMainWindow)
+    public void StartListening(Dispatcher dispatcher, Func<ShellWindow?> windowProvider)
     {
-        _listener = new Thread(() =>
-        {
-            var handles = new WaitHandle[] { _stopEvent, _activateEvent };
-            while (WaitHandle.WaitAny(handles) == 1)
+        _waitHandle = ThreadPool.RegisterWaitForSingleObject(_activateEvent, (_, _) =>
+            dispatcher.BeginInvoke(() =>
             {
-                try
-                {
-                    dispatcher.BeginInvoke(new Action(() => ActivateWindow(getMainWindow())), DispatcherPriority.Normal);
-                }
-                catch (InvalidOperationException)
-                {
-                    return;
-                }
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "X-TREME PLAY'S single-instance activation"
-        };
-        _listener.Start();
-    }
-
-    private static void NotifyPrimaryInstance(string activationName)
-    {
-        // The primary process owns the mutex before it creates the activation event.
-        // Retry briefly to cover that small startup window without launching a second UI.
-        for (var attempt = 0; attempt < 40; attempt++)
-        {
-            try
-            {
-                using var activateEvent = EventWaitHandle.OpenExisting(activationName);
-                activateEvent.Set();
-                return;
-            }
-            catch (WaitHandleCannotBeOpenedException)
-            {
-                Thread.Sleep(50);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return;
-            }
-        }
-    }
-
-    private static void ActivateWindow(Window? window)
-    {
-        if (window is null) return;
-
-        if (window.WindowState == WindowState.Minimized)
-            window.WindowState = WindowState.Normal;
-        if (!window.IsVisible)
-            window.Show();
-
-        window.Activate();
-        var handle = new WindowInteropHelper(window).Handle;
-        if (handle != IntPtr.Zero)
-            SetForegroundWindow(handle);
+                if (windowProvider() is { } window) window.RestoreFromTrayOrMini();
+            }), null, Timeout.Infinite, executeOnlyOnce: false);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-
-        _stopEvent.Set();
-        _listener?.Join();
+        _waitHandle?.Unregister(null);
         _activateEvent.Dispose();
-        _stopEvent.Dispose();
-        _mutex.ReleaseMutex();
+        try { _mutex.ReleaseMutex(); } catch { }
         _mutex.Dispose();
     }
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
 }

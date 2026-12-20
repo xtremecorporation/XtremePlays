@@ -1,9 +1,8 @@
-using System.IO.Compression;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Microsoft.Web.WebView2.Core;
 
 namespace XtremePlays.App.Services;
 
@@ -17,397 +16,354 @@ public sealed class InstalledPluginRecord
     public DateTimeOffset InstalledAt { get; set; }
 }
 
+public sealed record ExtensionManifestInfo(
+    string Name, string Description, int ManifestVersion, IReadOnlyList<string> RequestedAccess);
+
+/// <summary>Plugin install pipeline: direct download -> SHA-256 verify ->
+/// safe extract (zip-slip/symlink/size guards) -> record. Browser-extension
+/// permission review happens in the UI between extract and enable, using
+/// InspectExtensionManifest. installed.json keeps a .bak like settings.</summary>
 public static class PluginPackageInstaller
 {
-    private const long MaximumPackageBytes = 220L * 1024 * 1024;
-    private const long MaximumExpandedBytes = 800L * 1024 * 1024;
-    private const int MaximumFileCount = 20_000;
-    private static readonly SemaphoreSlim InstallLock = new(1, 1);
-    private static readonly HttpClient DownloadClient = CreateDownloadClient();
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
+    private const long MaxPackageBytes = 220L * 1024 * 1024;
+    private const long MaxExpandedBytes = 800L * 1024 * 1024;
+    private const int MaxFiles = 20_000;
+    private static readonly HttpClient Client = CreateClient();
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
-    public static IReadOnlyDictionary<string, InstalledPluginRecord> GetInstalledPlugins() => LoadState();
-
-    public static bool IsInstalled(PluginCatalogEntry plugin) =>
-        LoadState().TryGetValue(plugin.Id, out var installed) &&
-        string.Equals(installed.Version, plugin.Version, StringComparison.Ordinal);
+    public static IReadOnlyDictionary<string, InstalledPluginRecord> GetInstalled() => LoadState();
 
     public static string? GetPayloadFile(string pluginId, string fileName)
     {
-        var state = LoadState();
-        if (!state.TryGetValue(pluginId, out var installed)) return null;
-        if (!IsSafeInstallRecord(pluginId, installed)) return null;
-        if (Path.GetFileName(fileName) != fileName) return null;
-        var directory = Path.GetFullPath(installed.InstallDirectory);
-        var candidate = Path.GetFullPath(Path.Combine(directory, fileName));
-        return IsInside(InstalledRoot, directory) && File.Exists(candidate) && IsInside(directory, candidate) ? candidate : null;
+        if (!LoadState().TryGetValue(pluginId, out var record)) return null;
+        var path = Path.Combine(record.InstallDirectory, fileName);
+        return File.Exists(path) ? path : null;
     }
 
-    public static async Task<InstalledPluginRecord> InstallAsync(
-        PluginCatalogEntry plugin,
-        CoreWebView2Profile? profile,
-        Func<ExtensionManifestInfo, bool>? confirmExtensionAccess = null,
-        IProgress<string>? progress = null,
-        IProgress<int>? downloadProgress = null,
-        CancellationToken cancellationToken = default)
+    public static bool IsNewerVersion(string candidate, string installed)
     {
-        await InstallLock.WaitAsync(cancellationToken);
-        string? downloadPath = null;
-        string? stagingDirectory = null;
-        string? finalDirectory = null;
-        var createdFinalDirectory = false;
-        string? previousExtensionSource = null;
-        CoreWebView2BrowserExtension? installedExtension = null;
+        static long[] Parts(string v) => v.Split('.', '-', '+')
+            .Select(p => long.TryParse(new string(p.TakeWhile(char.IsDigit).ToArray()), out var n) ? n : 0)
+            .ToArray();
+        var a = Parts(candidate); var b = Parts(installed);
+        for (var i = 0; i < Math.Max(a.Length, b.Length); i++)
+        {
+            var x = i < a.Length ? a[i] : 0; var y = i < b.Length ? b[i] : 0;
+            if (x != y) return x > y;
+        }
+        return false;
+    }
+
+    /// <summary>Downloads and extracts to a staging folder, verified.
+    /// Returns the staging directory; caller reviews permissions, then
+    /// calls CommitInstall (or DiscardStaging).</summary>
+    public static async Task<string> DownloadAndStageAsync(
+        PluginCatalogEntry plugin, IProgress<int>? progress = null, CancellationToken ct = default)
+    {
+        var (url, expectedSha) = PluginCatalogService.ResolvePackage(plugin);
+        Directory.CreateDirectory(AppPaths.InstalledPluginsDirectory);
+        var stagingRoot = Path.Combine(AppPaths.InstalledPluginsDirectory, ".staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stagingRoot);
+        var zipPath = Path.Combine(stagingRoot, "package.zip");
         try
         {
-            if (plugin.Type == "browser-extension" && profile is null)
-                throw new InvalidOperationException("The browser is not ready to install extensions yet.");
-
-            progress?.Report($"Checking the {plugin.Name} package…");
-            var package = await PluginCatalogService.ResolvePackageAsync(plugin, cancellationToken);
-            if (package.Size is > MaximumPackageBytes)
-                throw new InvalidDataException("This plugin package is larger than the 220 MB install limit.");
-
-            Directory.CreateDirectory(AppPaths.PluginsDirectory);
-            Directory.CreateDirectory(InstalledRoot);
-            downloadPath = Path.Combine(AppPaths.PluginsDirectory, $"download-{Guid.NewGuid():N}.zip");
-            await DownloadAsync(package, downloadPath, progress, downloadProgress, cancellationToken);
-
-            stagingDirectory = Path.Combine(AppPaths.PluginsDirectory, $"staging-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(stagingDirectory);
-            progress?.Report($"Preparing {plugin.Name}…");
-            await ExtractSafelyAsync(downloadPath, stagingDirectory, cancellationToken);
-            var payloadRoot = FindPayloadRoot(stagingDirectory, plugin);
-            finalDirectory = GetInstallDirectory(plugin);
-            if (Directory.Exists(finalDirectory))
-                throw new IOException("A folder for this plugin version already exists. Remove that plugin version from the manager, then retry.");
-            Directory.CreateDirectory(Path.GetDirectoryName(finalDirectory)!);
-            Directory.Move(payloadRoot, finalDirectory);
-            createdFinalDirectory = true;
-
-            string? installedExtensionId = null;
-            if (plugin.Type == "browser-extension")
+            using var response = await Client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength;
+            if (total is > MaxPackageBytes)
+                throw new InvalidDataException("The plugin package is larger than the allowed size.");
+            await using (var source = await response.Content.ReadAsStreamAsync(ct))
+            await using (var target = File.Create(zipPath))
             {
-                progress?.Report($"Installing {plugin.Name} in the private browser profile…");
-                var manifest = BrowserExtensionImportService.Inspect(finalDirectory);
-                if (confirmExtensionAccess is not null && !confirmExtensionAccess(manifest))
-                    throw new OperationCanceledException("The extension install was cancelled before it requested access.", cancellationToken);
-
-                var existingExtension = (await profile!.GetBrowserExtensionsAsync())
-                    .FirstOrDefault(item => string.Equals(item.Id, plugin.ExtensionId, StringComparison.Ordinal));
-                if (existingExtension is not null)
+                var buffer = new byte[64 * 1024];
+                long done = 0; int read;
+                while ((read = await source.ReadAsync(buffer, ct)) > 0)
                 {
-                    previousExtensionSource = BrowserExtensionImportService.GetRememberedSource(existingExtension.Id);
-                    if (previousExtensionSource is null)
-                        throw new InvalidOperationException("An extension with this ID is already installed. Remove that copy before installing the X-TREME catalog version.");
-                    await existingExtension.RemoveAsync();
+                    done += read;
+                    if (done > MaxPackageBytes)
+                        throw new InvalidDataException("The plugin package is larger than the allowed size.");
+                    await target.WriteAsync(buffer.AsMemory(0, read), ct);
+                    if (total is > 0) progress?.Report((int)(done * 100 / total.Value));
                 }
-
-                installedExtension = await profile.AddBrowserExtensionAsync(finalDirectory);
-                if (!string.Equals(installedExtension.Id, plugin.ExtensionId, StringComparison.Ordinal))
-                {
-                    await installedExtension.RemoveAsync();
-                    installedExtension = null;
-                    throw new InvalidDataException("The installed extension ID does not match the ID in the X-TREME catalog.");
-                }
-                installedExtensionId = installedExtension.Id;
-                BrowserExtensionImportService.RememberSource(installedExtension.Id, finalDirectory);
             }
-            else if (plugin.Type is "native-adblock" or "tool")
-            {
-                var payloadFile = plugin.PayloadFile;
-                if (string.IsNullOrWhiteSpace(payloadFile) || Path.GetFileName(payloadFile) != payloadFile ||
-                    !File.Exists(Path.Combine(finalDirectory, payloadFile)))
-                    throw new InvalidDataException("The plugin package is missing its declared payload file.");
-            }
-            else if (plugin.Type == "sfx-pack")
-            {
-                if (!File.Exists(Path.Combine(finalDirectory, "manifest.json")))
-                    throw new InvalidDataException("The SFX pack is missing its manifest.json manifest.");
-            }
-
-            var record = new InstalledPluginRecord
-            {
-                Id = plugin.Id,
-                Version = plugin.Version,
-                Type = plugin.Type,
-                ExtensionId = installedExtensionId ?? plugin.ExtensionId,
-                InstallDirectory = finalDirectory,
-                InstalledAt = DateTimeOffset.UtcNow
-            };
-            var state = LoadState();
-            state.TryGetValue(plugin.Id, out var previousRecord);
-            state[plugin.Id] = record;
-            SaveState(state);
-            try
-            {
-                if (previousRecord is not null && IsSafeInstallRecord(plugin.Id, previousRecord) &&
-                    !string.Equals(previousRecord.InstallDirectory, record.InstallDirectory, StringComparison.OrdinalIgnoreCase))
-                    DeleteManagedDirectory(previousRecord.InstallDirectory);
-                if (previousExtensionSource is not null) BrowserExtensionImportService.DiscardManagedFolder(previousExtensionSource);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // The new version is installed; an older managed copy can be cleaned up later.
-            }
-            progress?.Report($"{plugin.Name} is installed.");
-            return record;
+            var actualSha = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(zipPath, ct)));
+            if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(
+                    $"SHA-256 mismatch for '{plugin.Name}'. Expected {expectedSha}, got {actualSha}. Nothing was installed.");
+            var extractDir = Path.Combine(stagingRoot, "content");
+            SafeExtract(zipPath, extractDir);
+            File.Delete(zipPath);
+            // Resolve the real payload root (manifest.json / payload file
+            // at its top level) — AddBrowserExtensionAsync requires the
+            // unpacked folder whose ROOT contains manifest.json.
+            return FindPayloadRoot(extractDir, plugin);
         }
         catch
         {
-            if (installedExtension is not null)
-            {
-                try
-                {
-                    await installedExtension.RemoveAsync();
-                    BrowserExtensionImportService.ForgetAndDeleteSource(installedExtension.Id);
-                }
-                catch (Exception) { }
-            }
-            if (previousExtensionSource is not null && Directory.Exists(previousExtensionSource) && profile is not null)
-            {
-                try
-                {
-                    await profile.AddBrowserExtensionAsync(previousExtensionSource);
-                    if (!string.IsNullOrWhiteSpace(plugin.ExtensionId))
-                        BrowserExtensionImportService.RememberSource(plugin.ExtensionId, previousExtensionSource);
-                }
-                catch (Exception) { }
-            }
-            if (createdFinalDirectory && finalDirectory is not null) DeleteManagedDirectory(finalDirectory);
-            if (stagingDirectory is not null) DeleteManagedDirectory(stagingDirectory);
+            TryDeleteDirectory(stagingRoot);
             throw;
-        }
-        finally
-        {
-            if (downloadPath is not null) DeleteManagedFile(downloadPath);
-            InstallLock.Release();
         }
     }
 
-    public static async Task RemoveAsync(
-        PluginCatalogEntry plugin,
-        CoreWebView2Profile? profile,
-        CancellationToken cancellationToken = default)
+    public static InstalledPluginRecord CommitInstall(PluginCatalogEntry plugin, string stagedContentDir)
     {
-        await InstallLock.WaitAsync(cancellationToken);
+        var finalDir = Path.Combine(AppPaths.InstalledPluginsDirectory, plugin.Id, plugin.Version);
+        Directory.CreateDirectory(Path.GetDirectoryName(finalDir)!);
+        if (Directory.Exists(finalDir))
+        {
+            // Reinstall of the same version: copy OVER the existing folder
+            // instead of deleting it first. For a browser extension this
+            // folder is the live unpacked source Chromium loads from —
+            // deleting it (even briefly, before the caller re-adds) can
+            // leave the profile extension corrupted/disabled.
+            CopyDirectoryOver(stagedContentDir, finalDir);
+        }
+        else
+        {
+            Directory.Move(stagedContentDir, finalDir);
+        }
+        // Remove the staging root either way (after a move the staged path
+        // no longer exists, but DiscardStaging walks parent names).
+        DiscardStaging(stagedContentDir);
+        var record = new InstalledPluginRecord
+        {
+            Id = plugin.Id, Version = plugin.Version, Type = plugin.Type,
+            ExtensionId = plugin.ExtensionId, InstallDirectory = finalDir,
+            InstalledAt = DateTimeOffset.UtcNow
+        };
+        var state = LoadState();
+        // Keep a previously persisted ACTUAL extension id across reinstalls
+        // of the same plugin; the catalog id is only the expected value.
+        if (state.TryGetValue(plugin.Id, out var previous) &&
+            !string.IsNullOrWhiteSpace(previous.ExtensionId))
+            record.ExtensionId = previous.ExtensionId;
+        state[plugin.Id] = record;
+        SaveState(state);
+        CrashLog.Step($"Plugin installed {plugin.Id} {plugin.Version} dir={finalDir} " +
+                      $"manifestAtRoot={File.Exists(Path.Combine(finalDir, "manifest.json"))}");
+        return record;
+    }
+
+    /// <summary>Persists the extension id actually returned by
+    /// AddBrowserExtensionAsync (may differ from the catalog/store id for
+    /// unpacked folders without a manifest "key"), so startup checks match
+    /// the profile entry instead of re-adding a duplicate.</summary>
+    public static void RecordExtensionId(string pluginId, string extensionId)
+    {
         try
         {
             var state = LoadState();
-            if (!state.TryGetValue(plugin.Id, out var installed))
-            {
-                if (plugin.Type == "browser-extension" && profile is not null && !string.IsNullOrWhiteSpace(plugin.ExtensionId))
-                {
-                    var existing = (await profile.GetBrowserExtensionsAsync())
-                        .FirstOrDefault(item => string.Equals(item.Id, plugin.ExtensionId, StringComparison.Ordinal));
-                    if (existing is not null)
-                    {
-                        await existing.RemoveAsync();
-                        BrowserExtensionPreferences.Forget(existing.Id);
-                        BrowserExtensionImportService.ForgetAndDeleteSource(existing.Id);
-                    }
-                }
-                return;
-            }
-            if (!IsSafeInstallRecord(plugin.Id, installed))
-                throw new InvalidDataException("The saved plugin install record points outside its managed install folder. It was left untouched.");
-
-            if (installed.Type == "browser-extension" && !string.IsNullOrWhiteSpace(installed.ExtensionId) && profile is not null)
-            {
-                var extensions = await profile.GetBrowserExtensionsAsync();
-                var extension = extensions.FirstOrDefault(item => string.Equals(item.Id, installed.ExtensionId, StringComparison.Ordinal));
-                if (extension is not null) await extension.RemoveAsync();
-                BrowserExtensionPreferences.Forget(installed.ExtensionId);
-                BrowserExtensionImportService.ForgetAndDeleteSource(installed.ExtensionId);
-            }
-            else if (installed.Type == "browser-extension")
-            {
-                throw new InvalidOperationException("The browser must be ready before an extension can be removed.");
-            }
-
-            state.Remove(plugin.Id);
+            if (!state.TryGetValue(pluginId, out var record)) return;
+            if (string.Equals(record.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase)) return;
+            record.ExtensionId = extensionId;
             SaveState(state);
-            DeleteManagedDirectory(installed.InstallDirectory);
+            CrashLog.Step($"Plugin {pluginId} extension id persisted: {extensionId}");
         }
-        finally
-        {
-            InstallLock.Release();
-        }
+        catch (Exception ex) { CrashLog.Write("RecordExtensionId", ex); }
     }
 
-    private static async Task DownloadAsync(ResolvedPluginPackage package, string destination, IProgress<string>? progress, IProgress<int>? downloadProgress, CancellationToken cancellationToken)
-    {
-        using var response = await DownloadClient.GetAsync(package.DownloadUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        if (response.RequestMessage?.RequestUri is { } finalUri && !PluginCatalogService.IsAllowedGitHubUrl(finalUri))
-            throw new InvalidDataException("The download was redirected away from GitHub; the package was rejected.");
-        if (response.Content.Headers.ContentLength is > MaximumPackageBytes)
-            throw new InvalidDataException("The plugin package is larger than the 220 MB install limit.");
-
-        progress?.Report("Downloading the selected plugin from GitHub…");
-        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
-        var contentLength = response.Content.Headers.ContentLength;
-        long downloadedBytes = 0;
-        var lastPercent = -1;
-        await using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true))
-        {
-            var buffer = new byte[128 * 1024];
-            while (true)
-            {
-                var read = await input.ReadAsync(buffer, cancellationToken);
-                if (read == 0) break;
-                downloadedBytes += read;
-                if (downloadedBytes > MaximumPackageBytes) throw new InvalidDataException("The plugin package is larger than the 220 MB install limit.");
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                if (contentLength is > 0)
-                {
-                    var percent = (int)Math.Clamp(downloadedBytes * 100 / contentLength.Value, 0, 100);
-                    if (percent != lastPercent)
-                    {
-                        lastPercent = percent;
-                        downloadProgress?.Report(percent);
-                    }
-                }
-            }
-        }
-
-        downloadProgress?.Report(100);
-
-        await using var packageStream = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true);
-        var actualHash = Convert.ToHexString(await SHA256.HashDataAsync(packageStream, cancellationToken));
-        if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(actualHash), Convert.FromHexString(package.Sha256)))
-            throw new InvalidDataException("The downloaded package failed its SHA-256 verification and was not installed.");
-    }
-
-    private static async Task ExtractSafelyAsync(string archivePath, string destination, CancellationToken cancellationToken)
-    {
-        await using var stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, useAsync: true);
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: false);
-        long expandedBytes = 0;
-        var fileCount = 0;
-        foreach (var entry in archive.Entries)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var segments = entry.FullName.Replace('\\', '/')
-                .Split('/', StringSplitOptions.RemoveEmptyEntries)
-                .Where(segment => segment != ".")
-                .ToArray();
-            if (segments.Length == 0) continue;
-            if (segments.Any(segment => segment == ".." || segment.Contains(':') || segment.Contains('\0')))
-                throw new InvalidDataException("The plugin archive contains an unsafe file path.");
-            var unixFileType = (entry.ExternalAttributes >> 16) & 0xF000;
-            if (unixFileType == 0xA000) throw new InvalidDataException("The plugin archive contains a symbolic link.");
-
-            var outputPath = Path.GetFullPath(Path.Combine(destination, Path.Combine(segments)));
-            if (!IsInside(destination, outputPath)) throw new InvalidDataException("The plugin archive contains an unsafe file path.");
-            if (string.IsNullOrEmpty(entry.Name))
-            {
-                Directory.CreateDirectory(outputPath);
-                continue;
-            }
-
-            expandedBytes = checked(expandedBytes + entry.Length);
-            fileCount++;
-            if (expandedBytes > MaximumExpandedBytes) throw new InvalidDataException("The expanded plugin is larger than the 800 MB install limit.");
-            if (fileCount > MaximumFileCount) throw new InvalidDataException("The plugin package contains too many files.");
-            Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-            await using var input = entry.Open();
-            await using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true);
-            await input.CopyToAsync(output, cancellationToken);
-        }
-    }
-
-    private static string FindPayloadRoot(string stagingDirectory, PluginCatalogEntry plugin)
-    {
-        if (plugin.Type == "browser-extension")
-        {
-            var manifests = Directory.EnumerateFiles(stagingDirectory, "manifest.json", SearchOption.AllDirectories).Take(2).ToArray();
-            if (manifests.Length != 1) throw new InvalidDataException("The extension package must contain exactly one manifest.json file.");
-            var folder = Path.GetDirectoryName(manifests[0])!;
-            var manifest = BrowserExtensionImportService.Inspect(folder);
-            if (string.IsNullOrWhiteSpace(manifest.Name)) throw new InvalidDataException("The extension manifest has no display name.");
-            return folder;
-        }
-
-        if (plugin.Type == "sfx-pack")
-        {
-            var manifests = Directory.EnumerateFiles(stagingDirectory, "manifest.json", SearchOption.AllDirectories).Take(2).ToArray();
-            if (manifests.Length != 1) throw new InvalidDataException("The SFX pack must contain exactly one manifest.json manifest.");
-            return Path.GetDirectoryName(manifests[0])!;
-        }
-
-        var payloadFile = plugin.PayloadFile;
-        if (string.IsNullOrWhiteSpace(payloadFile) || Path.GetFileName(payloadFile) != payloadFile)
-            throw new InvalidDataException("The plugin catalog entry has an invalid payload filename.");
-        var matches = Directory.EnumerateFiles(stagingDirectory, payloadFile, SearchOption.AllDirectories).Take(2).ToArray();
-        if (matches.Length != 1) throw new InvalidDataException("The plugin archive does not contain exactly one declared engine file.");
-        return Path.GetDirectoryName(matches[0])!;
-    }
-
-    private static string GetInstallDirectory(PluginCatalogEntry plugin) => Path.Combine(
-        InstalledRoot,
-        plugin.Id,
-        plugin.Version);
-
-    private static bool IsSafeInstallRecord(string pluginId, InstalledPluginRecord record)
-    {
-        if (string.IsNullOrWhiteSpace(pluginId) || !string.Equals(record.Id, pluginId, StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(record.Version) || record.Version.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '-' and not '_'))
-            return false;
-        var expected = Path.GetFullPath(Path.Combine(InstalledRoot, pluginId, record.Version));
-        return string.Equals(Path.GetFullPath(record.InstallDirectory), expected, StringComparison.OrdinalIgnoreCase) && IsInside(InstalledRoot, expected);
-    }
-
-    private static string InstalledRoot => Path.Combine(AppPaths.PluginsDirectory, "Installed");
-
-    private static Dictionary<string, InstalledPluginRecord> LoadState()
+    /// <summary>The folder to hand to AddBrowserExtensionAsync: the install
+    /// directory when manifest.json is at its root (normal layout), else
+    /// the shallowest subfolder containing manifest.json (heals installs
+    /// extracted with a wrapping folder). Null when no manifest exists.</summary>
+    public static string? ResolveExtensionDirectory(InstalledPluginRecord record)
     {
         try
         {
-            if (!File.Exists(AppPaths.PluginStateFile)) return new Dictionary<string, InstalledPluginRecord>(StringComparer.OrdinalIgnoreCase);
-            return JsonSerializer.Deserialize<Dictionary<string, InstalledPluginRecord>>(File.ReadAllText(AppPaths.PluginStateFile), JsonOptions)
-                   ?? new Dictionary<string, InstalledPluginRecord>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(record.InstallDirectory) ||
+                !Directory.Exists(record.InstallDirectory))
+                return null;
+            if (File.Exists(Path.Combine(record.InstallDirectory, "manifest.json")))
+                return record.InstallDirectory;
+            var manifest = Directory
+                .EnumerateFiles(record.InstallDirectory, "manifest.json", SearchOption.AllDirectories)
+                .OrderBy(p => p.Count(c => c == Path.DirectorySeparatorChar))
+                .FirstOrDefault();
+            var folder = manifest is null ? null : Path.GetDirectoryName(manifest);
+            if (folder is not null)
+                CrashLog.Step($"Extension {record.Id} manifest not at install root; using {folder}");
+            return folder;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex)
         {
-            return new Dictionary<string, InstalledPluginRecord>(StringComparer.OrdinalIgnoreCase);
+            CrashLog.Write($"ResolveExtensionDirectory {record.Id}", ex);
+            return null;
         }
+    }
+
+    public static void DiscardStaging(string stagedContentDir)
+    {
+        var dir = new DirectoryInfo(stagedContentDir);
+        // stagedContentDir is <staging>/content or <staging>/content/<wrap>
+        while (dir is not null && !dir.Name.StartsWith(".staging-", StringComparison.Ordinal))
+            dir = dir.Parent;
+        if (dir is not null) TryDeleteDirectory(dir.FullName);
+    }
+
+    public static void Remove(InstalledPluginRecord record)
+    {
+        var root = Path.GetFullPath(AppPaths.InstalledPluginsDirectory);
+        var target = Path.GetFullPath(record.InstallDirectory);
+        if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The saved plugin record points outside its managed folder; left untouched.");
+        if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+        var state = LoadState();
+        state.Remove(record.Id);
+        SaveState(state);
+        CrashLog.Step($"Plugin removed {record.Id}");
+    }
+
+    public static ExtensionManifestInfo InspectExtensionManifest(string folder)
+    {
+        var manifestPath = Path.Combine(folder, "manifest.json");
+        if (!File.Exists(manifestPath))
+            throw new InvalidDataException("The extension package has no manifest.json at its top level.");
+        if (new FileInfo(manifestPath).Length > 1024 * 1024)
+            throw new InvalidDataException("The extension manifest is larger than 1 MB.");
+        using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("manifest_version", out var v) || !v.TryGetInt32(out var version) ||
+            version is not (2 or 3))
+            throw new InvalidDataException("Only manifest version 2 or 3 extensions are supported.");
+        var access = new List<string>();
+        AddStrings(root, "permissions", access, null);
+        AddStrings(root, "host_permissions", access, "Website access");
+        AddStrings(root, "optional_permissions", access, "Optional permission");
+        AddStrings(root, "optional_host_permissions", access, "Optional website access");
+        if (root.TryGetProperty("content_scripts", out var scripts) && scripts.ValueKind == JsonValueKind.Array)
+            foreach (var script in scripts.EnumerateArray())
+                AddStrings(script, "matches", access, "Page access");
+        return new ExtensionManifestInfo(
+            GetString(root, "name"), GetString(root, "description"), version,
+            access.Distinct(StringComparer.OrdinalIgnoreCase).Take(40).ToList());
+    }
+
+    private static void SafeExtract(string zipPath, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        var root = Path.GetFullPath(destination) + Path.DirectorySeparatorChar;
+        using var archive = ZipFile.OpenRead(zipPath);
+        if (archive.Entries.Count > MaxFiles)
+            throw new InvalidDataException("The plugin package contains too many files.");
+        long expanded = 0;
+        foreach (var entry in archive.Entries)
+        {
+            // Reject symlinks (unix file type 0xA000 in external attributes).
+            var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
+            if (unixMode == 0xA000)
+                throw new InvalidDataException("The plugin package contains a symbolic link and was rejected.");
+            var target = Path.GetFullPath(Path.Combine(destination, entry.FullName));
+            if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(target, Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The plugin package contains a path outside its folder (zip-slip) and was rejected.");
+            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            {
+                Directory.CreateDirectory(target);
+                continue;
+            }
+            expanded += entry.Length;
+            if (expanded > MaxExpandedBytes)
+                throw new InvalidDataException("The plugin package expands larger than the allowed size.");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            entry.ExtractToFile(target, overwrite: false);
+        }
+    }
+
+    /// <summary>Mirrors the proven 2.x FindPayloadRoot: the payload root is
+    /// the folder whose top level holds manifest.json (browser extension)
+    /// or the declared payload file (native/tool). The old flatten only
+    /// unwrapped a lone child folder with no sibling files, so a zip like
+    /// "AdBlock/manifest.json + README.txt" kept the manifest one level
+    /// down and install/loading failed. Search is shallowest-first so a
+    /// nested copy (e.g. _metadata, locales) never wins over the real one.</summary>
+    private static string FindPayloadRoot(string extractDir, PluginCatalogEntry plugin)
+    {
+        var marker = plugin.Type == "browser-extension" ? "manifest.json"
+            : !string.IsNullOrWhiteSpace(plugin.PayloadFile) &&
+              Path.GetFileName(plugin.PayloadFile) == plugin.PayloadFile
+                ? plugin.PayloadFile
+                : null;
+        if (marker is null)
+        {
+            // sfx-pack and friends: unwrap lone wrapping folders only.
+            var dir = extractDir;
+            while (Directory.GetFiles(dir).Length == 0 &&
+                   Directory.GetDirectories(dir) is [var only])
+                dir = only;
+            return dir;
+        }
+        if (File.Exists(Path.Combine(extractDir, marker))) return extractDir;
+        var found = Directory
+            .EnumerateFiles(extractDir, marker, SearchOption.AllDirectories)
+            .OrderBy(p => p.Count(c => c == Path.DirectorySeparatorChar))
+            .FirstOrDefault();
+        var root = found is null ? extractDir : Path.GetDirectoryName(found)!;
+        CrashLog.Step($"Plugin {plugin.Id} payload root: {root} (marker {marker})");
+        return root;
+    }
+
+    private static void CopyDirectoryOver(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, dir)));
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
+    }
+
+    private static Dictionary<string, InstalledPluginRecord> LoadState()
+    {
+        foreach (var file in new[] { AppPaths.PluginStateFile, AppPaths.PluginStateFile + ".bak" })
+        {
+            try
+            {
+                if (!File.Exists(file)) continue;
+                var state = JsonSerializer.Deserialize<Dictionary<string, InstalledPluginRecord>>(
+                    File.ReadAllText(file), JsonOptions);
+                if (state is not null) return state;
+            }
+            catch (Exception ex) { CrashLog.Write("PluginStateLoad", ex); }
+        }
+        return new Dictionary<string, InstalledPluginRecord>();
     }
 
     private static void SaveState(Dictionary<string, InstalledPluginRecord> state)
     {
         Directory.CreateDirectory(AppPaths.PluginsDirectory);
-        var temporaryPath = AppPaths.PluginStateFile + ".tmp";
-        File.WriteAllText(temporaryPath, JsonSerializer.Serialize(state, JsonOptions));
-        File.Move(temporaryPath, AppPaths.PluginStateFile, overwrite: true);
+        var tmp = AppPaths.PluginStateFile + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(state, JsonOptions));
+        if (File.Exists(AppPaths.PluginStateFile))
+            File.Copy(AppPaths.PluginStateFile, AppPaths.PluginStateFile + ".bak", overwrite: true);
+        File.Move(tmp, AppPaths.PluginStateFile, overwrite: true);
     }
 
-    private static bool IsInside(string parent, string child)
+    private static void TryDeleteDirectory(string path)
     {
-        var fullParent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent));
-        var fullChild = Path.GetFullPath(child);
-        return string.Equals(fullParent, fullChild, StringComparison.OrdinalIgnoreCase) ||
-               fullChild.StartsWith(fullParent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        try { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); } catch { }
     }
 
-    private static HttpClient CreateDownloadClient()
+    private static string GetString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty : string.Empty;
+
+    private static void AddStrings(JsonElement element, string name, List<string> target, string? prefix)
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays-PluginStore/2.0");
+        if (!element.TryGetProperty(name, out var array) || array.ValueKind != JsonValueKind.Array) return;
+        foreach (var item in array.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } text)
+                target.Add(prefix is null ? text : $"{prefix}: {text}");
+    }
+
+    private static HttpClient CreateClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.0");
         return client;
-    }
-
-    private static void DeleteManagedDirectory(string path)
-    {
-        var fullPath = Path.GetFullPath(path);
-        if (!IsInside(AppPaths.PluginsDirectory, fullPath) || string.Equals(fullPath, Path.GetFullPath(AppPaths.PluginsDirectory), StringComparison.OrdinalIgnoreCase)) return;
-        if (Directory.Exists(fullPath)) Directory.Delete(fullPath, recursive: true);
-    }
-
-    private static void DeleteManagedFile(string path)
-    {
-        var fullPath = Path.GetFullPath(path);
-        if (!IsInside(AppPaths.PluginsDirectory, fullPath) || string.Equals(fullPath, Path.GetFullPath(AppPaths.PluginsDirectory), StringComparison.OrdinalIgnoreCase)) return;
-        if (File.Exists(fullPath)) File.Delete(fullPath);
     }
 }

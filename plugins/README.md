@@ -1,32 +1,60 @@
-# X-TREME Plugin Catalog
+# Plugin catalog
 
-The app reads only [`catalog.json`](catalog.json). It does not search the Chrome Web Store. A listing appears as X-TREME curated after a maintainer reviews the source, version, license, extension ID, permissions, and package.
+`catalog.json` is the curated plugin catalog the app fetches from
+`raw.githubusercontent.com/xtremecorporation/XtremePlays/main/plugins/catalog.json`
+(no GitHub API, no rate limit). The same file is embedded in the app as the
+offline fallback, and CI validates it on every push
+(`scripts/Validate-Catalog.ps1`).
 
-## Publishing a browser extension
+Rules for every entry:
 
-1. Review the extension source and its license. Confirm the package's extension ID and declared permissions.
-2. Create or select an app release such as `v2.0.0`. Plugin packages are assets on app releases; do not create `plugin-*` releases because the app updater follows GitHub's latest stable release.
-3. From an authenticated PowerShell session with GitHub CLI (`gh`) installed, run `scripts/Publish-Plugin.ps1` with the unpacked folder, IDs, version, publisher, source, license, and release tag. Include a license or notice file for third-party extensions.
-4. The script checks the extension folder, packages its files, uploads a ZIP asset to the selected app release, calculates SHA-256, and prints a catalog entry.
-5. Review and commit the entry to `plugins/catalog.json` on `main`. The app treats the catalog and assets in this repository as the curated source. GitHub Release asset checksums are verified before extraction and install.
+- `sha256` is mandatory and pinned here; the app verifies it before
+  extraction and refuses to install without it.
+- Packages are direct release assets:
+  `github.com/xtremecorporation/XtremePlays/releases/download/<releaseTag>/<assetName>`.
+- Browser extensions must declare `extensionId`.
+- `pendingAsset: true` means the package is prepared and verified but not
+  yet attached to its release; the app shows it as coming with the next
+  release and will not try to install it. Flip it to `false` only after the
+  asset is uploaded to that release tag.
+- Categories: `Ad blockers`, `Extensions`, `Music`, `SFX`, `Tools`.
+- Types: `browser-extension`, `native-adblock`, `sfx-pack`, `tool`.
+  SFX packs use `manifest.json` inside the zip
+  (`{"type":"sfx-pack","name":...,"sounds":[{"id","name","file","category","hotkey"}]}`).
 
-Example:
+## Adding an SFX pack (dynamic — no app update needed)
 
-```powershell
-./scripts/Publish-Plugin.ps1 `
-  -ExtensionFolder 'C:\Extensions\Sample' `
-  -PluginId 'sample-tool' `
-  -ExtensionId 'abcdefghijklmnopabcdefghijklmnop' `
-  -Version '1.2.3' `
-  -Description 'A reviewed browser add-on.' `
-  -Publisher 'Example Publisher' `
-  -SourceUrl 'https://github.com/example/sample' `
-  -License 'MIT' `
-  -ReleaseTag 'v2.0.0'
-```
+1. Make a zip containing `manifest.json` + sound files (mp3/wav):
+   `{"type":"sfx-pack","name":"My Pack","sounds":[{"id":"laugh","name":"Laugh","file":"laugh.mp3","category":"Reaction"}]}`
+2. Upload the zip as a release asset (any release tag).
+3. Add one entry to `catalog.json` with `"category":"SFX"`, `"type":"sfx-pack"`,
+   `"sfxCategory":"Natural|Gaming|Reaction|Bangla|Hindi|..."`, `releaseTag`,
+   `assetName`, pinned `sha256`, `version`, `publisher`, `license`,
+   `"pendingAsset": false`.
+4. Commit `catalog.json` to `main`. The app syncs the live catalog on launch
+   and via Refresh catalog; the pack appears under Plugins → SFX with its
+   category filter chip, and Install downloads + installs it into the SFX board.
 
-## Package types and trust
+## Remote All-Services config (`services.json` — no app update needed)
 
-Current app adapters support Chromium-compatible browser extensions and the optional Brave `adblock-rust` network filter. New plugin kinds need an app-side adapter and permission model; the catalog does not execute arbitrary scripts or install arbitrary programs. “X-TREME curated” means a maintainer chose and reviewed that repository entry; it is not a Chrome Web Store or publisher security certification.
+YouTube, YouTube Music and Spotify are fixed in the app. Every other
+service in All Services is driven by `plugins/services.json`, fetched raw
+on launch from
+`raw.githubusercontent.com/xtremecorporation/XtremePlays/main/plugins/services.json`
+(no GitHub API, no rate limit). Edit the file, push to `main`, and users
+get the change on next launch — no app release needed. Offline, the app
+uses the last synced copy, then the copy bundled in the app.
 
-The two ad-blocking extensions and Brave filter package are separate release assets. They are not included in the Windows app installer and are downloaded only after a user selects Install. The app checks GitHub's asset SHA-256 before safely unpacking a package.
+Each entry in `services`:
+
+- `id` — slug (`a-z`, `0-9`, `-`), unique; never `youtube`,
+  `youtube-music` or `spotify` (fixed services ignore remote entries).
+- `name` — display name (rename here).
+- `tagline` — one short line under the name.
+- `url` — home page, must be `https://`.
+- `glyph` — short symbol (1–2 chars) shown in navigation.
+- `enabled` — `false` hides the service without deleting the entry;
+  removing the entry deletes it; adding an entry adds a new service.
+- `hybrid` / `apiStatus` — optional display hints for API search support.
+
+Order in the file is the order in the app, after the fixed three.

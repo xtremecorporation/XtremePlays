@@ -1,8 +1,6 @@
-using System.Net.Http;
-using System.Net;
 using System.IO;
+using System.Net.Http;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace XtremePlays.App.Services;
 
@@ -22,7 +20,6 @@ public sealed class PluginCatalogEntry
     public string Type { get; set; } = string.Empty;
     public string Version { get; set; } = string.Empty;
     public string Publisher { get; set; } = string.Empty;
-    public string SourceLabel { get; set; } = "X-TREME catalog";
     public string? SourceUrl { get; set; }
     public string? PackageUrl { get; set; }
     public string? Sha256 { get; set; }
@@ -32,185 +29,130 @@ public sealed class PluginCatalogEntry
     public string License { get; set; } = string.Empty;
     public List<string> Capabilities { get; set; } = [];
     public string? ExtensionId { get; set; }
+    /// <summary>True while the package asset is not published yet. Shown in
+    /// the store as "coming with the next release", never installable.</summary>
     public bool PendingAsset { get; set; }
+    /// <summary>SFX packs only: Natural/Gaming/Reaction/Bangla/Hindi/… filter chip.</summary>
+    public string? SfxCategory { get; set; }
 }
 
-public sealed record ResolvedPluginPackage(Uri DownloadUri, string Sha256, long? Size);
+public sealed record PluginCatalogResult(
+    PluginCatalog Catalog, string Source, string? Warning, DateTimeOffset? CacheAge);
 
+/// <summary>Curated plugin catalog over raw.githubusercontent.com (not the
+/// GitHub API — no rate limit). Parse failures are surfaced with their real
+/// reason instead of silently falling back (the 2.x "offline, 3 plugins"
+/// bug). Downloads are direct release-asset URLs verified by the SHA-256
+/// pinned in the catalog; the API digest path is gone.</summary>
 public static class PluginCatalogService
 {
-    public const string CatalogUrl = "https://raw.githubusercontent.com/xtremecorporation/XtremePlays/main/plugins/catalog.json";
-    public const string CategoryExtensions = "Extensions";
-    public const string CategoryAdBlockers = "Ad blockers";
-    public const string CategoryMusic = "Music";
-    public const string CategoryTools = "Tools";
-    public const string CategorySfx = "SFX";
-    public static string LastLoadSource { get; private set; } = "not loaded";
-    private const int MaximumCatalogBytes = 2 * 1024 * 1024;
+    public const string CatalogUrl =
+        "https://raw.githubusercontent.com/xtremecorporation/XtremePlays/main/plugins/catalog.json";
+    public static readonly string[] Categories =
+        ["All", "Ad blockers", "Extensions", "Music", "SFX", "Tools"];
+    private const int MaxCatalogBytes = 2 * 1024 * 1024;
     private static readonly HttpClient Client = CreateClient();
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        ReadCommentHandling = JsonCommentHandling.Disallow,
-        AllowTrailingCommas = false
-    };
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
-    public static async Task<PluginCatalog> LoadAsync(CancellationToken cancellationToken = default)
+    public static async Task<PluginCatalogResult> LoadAsync(CancellationToken ct = default)
     {
-        Exception? networkError = null;
+        string? liveError = null;
         try
         {
-            using var response = await Client.GetAsync(CatalogUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get, CatalogUrl);
+            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength is > MaximumCatalogBytes)
-                throw new InvalidDataException("The plugin catalog is larger than the allowed size.");
-
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var output = new MemoryStream();
-            var buffer = new byte[16 * 1024];
-            while (true)
-            {
-                var read = await stream.ReadAsync(buffer, cancellationToken);
-                if (read == 0) break;
-                if (output.Length + read > MaximumCatalogBytes)
-                    throw new InvalidDataException("The plugin catalog is larger than the allowed size.");
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-            }
-
-            var catalog = Parse(output.ToArray());
-            LastLoadSource = "live from GitHub";
+            var bytes = await ReadBoundedAsync(response, ct);
+            var catalog = Parse(bytes); // throws with the exact reason
             Directory.CreateDirectory(AppPaths.PluginsDirectory);
-            await File.WriteAllBytesAsync(AppPaths.PluginCatalogCachePath, output.ToArray(), cancellationToken);
-            return catalog;
+            await File.WriteAllBytesAsync(AppPaths.PluginCatalogCachePath, bytes, ct);
+            return new PluginCatalogResult(catalog, "Live catalog", null, null);
         }
-        catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException or JsonException or UnauthorizedAccessException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException
+                                       or JsonException or TaskCanceledException or UnauthorizedAccessException)
         {
-            networkError = exception;
+            liveError = ex.Message;
+            CrashLog.Write("PluginCatalogLive", ex);
         }
 
-        try
+        if (File.Exists(AppPaths.PluginCatalogCachePath))
         {
-            if (File.Exists(AppPaths.PluginCatalogCachePath))
+            try
             {
-                var file = new FileInfo(AppPaths.PluginCatalogCachePath);
-                if (file.Length <= MaximumCatalogBytes)
-                    LastLoadSource = "saved copy (offline)";
-                    return Parse(await File.ReadAllBytesAsync(file.FullName, cancellationToken));
+                var info = new FileInfo(AppPaths.PluginCatalogCachePath);
+                if (info.Length <= MaxCatalogBytes)
+                {
+                    var catalog = Parse(await File.ReadAllBytesAsync(info.FullName, ct));
+                    return new PluginCatalogResult(catalog, "Saved copy",
+                        $"Live catalog could not be loaded: {liveError}", info.LastWriteTimeUtc);
+                }
             }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
-        {
-            networkError = new IOException("The online plugin catalog and its saved copy could not be read.", exception);
+            catch (Exception ex) { CrashLog.Write("PluginCatalogCache", ex); }
         }
 
-        try
-        {
-            const string resourceName = "XtremePlays.App.plugins.catalog.json";
-            await using var stream = typeof(PluginCatalogService).Assembly.GetManifestResourceStream(resourceName)
-                                    ?? throw new FileNotFoundException("The built-in plugin catalog is missing.");
-            using var output = new MemoryStream();
-            var buffer = new byte[16 * 1024];
-            while (true)
-            {
-                var read = await stream.ReadAsync(buffer, cancellationToken);
-                if (read == 0) break;
-                if (output.Length + read > MaximumCatalogBytes)
-                    throw new InvalidDataException("The built-in plugin catalog is larger than the allowed size.");
-                await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-            }
-
-            var bytes = output.ToArray();
-            var catalog = Parse(bytes);
-            LastLoadSource = "built-in copy";
-            Directory.CreateDirectory(AppPaths.PluginsDirectory);
-            await File.WriteAllBytesAsync(AppPaths.PluginCatalogCachePath, bytes, cancellationToken);
-            return catalog;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
-        {
-            networkError = new IOException("The online catalog, saved copy, and built-in catalog could not be read.", exception);
-        }
-
-        throw new IOException("The plugin catalog could not be loaded. Check your internet connection and try again.", networkError);
+        await using var stream = typeof(PluginCatalogService).Assembly
+            .GetManifestResourceStream("XtremePlays.App.plugins.catalog.json")
+            ?? throw new InvalidDataException($"Plugin catalog unavailable. Live error: {liveError}");
+        using var output = new MemoryStream();
+        await stream.CopyToAsync(output, ct);
+        return new PluginCatalogResult(Parse(output.ToArray()), "Built-in catalog",
+            $"Live catalog could not be loaded: {liveError}", null);
     }
 
-    public static async Task<ResolvedPluginPackage> ResolvePackageAsync(PluginCatalogEntry plugin, CancellationToken cancellationToken = default)
+    /// <summary>Direct download URL + pinned checksum. No API call, ever.</summary>
+    public static (Uri Url, string Sha256) ResolvePackage(PluginCatalogEntry plugin)
     {
-        string? downloadUrl = plugin.PackageUrl;
-        string? digest = plugin.Sha256;
-        long? size = null;
-
+        if (plugin.PendingAsset)
+            throw new InvalidOperationException(
+                $"'{plugin.Name}' is prepared but its package is not published yet. It will install after the next release.");
+        string? url = null;
         if (!string.IsNullOrWhiteSpace(plugin.ReleaseTag) && !string.IsNullOrWhiteSpace(plugin.AssetName))
-        {
-            var tag = Uri.EscapeDataString(plugin.ReleaseTag);
-            var apiUrl = $"https://api.github.com/repos/xtremecorporation/XtremePlays/releases/tags/{tag}";
-            using var response = await Client.GetAsync(apiUrl, cancellationToken);
-            if (response.StatusCode == HttpStatusCode.NotFound)
-            {
-                if (string.IsNullOrWhiteSpace(downloadUrl))
-                    throw new FileNotFoundException($"The package for '{plugin.Name}' is not published yet.");
-            }
-            else
-            {
-                response.EnsureSuccessStatusCode();
-                using var document = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(cancellationToken));
-                if (!document.RootElement.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
-                    throw new InvalidDataException("The plugin release does not contain a readable asset list.");
-
-                var asset = assets.EnumerateArray().FirstOrDefault(item =>
-                    item.TryGetProperty("name", out var name) &&
-                    string.Equals(name.GetString(), plugin.AssetName, StringComparison.Ordinal));
-                if (asset.ValueKind == JsonValueKind.Object)
-                {
-                    downloadUrl = asset.TryGetProperty("browser_download_url", out var url) ? url.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(plugin.Sha256) && asset.TryGetProperty("digest", out var assetDigest) && assetDigest.ValueKind == JsonValueKind.String)
-                        digest = assetDigest.GetString()?.Replace("sha256:", string.Empty, StringComparison.OrdinalIgnoreCase);
-                    if (asset.TryGetProperty("size", out var sizeElement) && sizeElement.TryGetInt64(out var assetSize)) size = assetSize;
-                }
-                else if (string.IsNullOrWhiteSpace(downloadUrl))
-                {
-                    throw new FileNotFoundException($"The package for '{plugin.Name}' is not attached to its GitHub release yet.");
-                }
-            }
-        }
-
-        if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var downloadUri) || !IsAllowedGitHubUrl(downloadUri))
+            url = "https://github.com/xtremecorporation/XtremePlays/releases/download/" +
+                  $"{Uri.EscapeDataString(plugin.ReleaseTag)}/{Uri.EscapeDataString(plugin.AssetName)}";
+        else if (!string.IsNullOrWhiteSpace(plugin.PackageUrl))
+            url = plugin.PackageUrl;
+        if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !IsAllowedGitHubUrl(uri))
             throw new InvalidDataException($"The package URL for '{plugin.Name}' is not an approved GitHub HTTPS URL.");
-        if (string.IsNullOrWhiteSpace(digest) || digest.Length != 64 || digest.Any(character => !Uri.IsHexDigit(character)))
-            throw new InvalidDataException($"A valid SHA-256 checksum is not available for '{plugin.Name}'. The package has not been installed.");
-
-        return new ResolvedPluginPackage(downloadUri, digest.ToUpperInvariant(), size);
+        var sha = plugin.Sha256?.Trim();
+        if (string.IsNullOrWhiteSpace(sha) || sha.Length != 64 || sha.Any(c => !Uri.IsHexDigit(c)))
+            throw new InvalidDataException(
+                $"The catalog has no valid SHA-256 for '{plugin.Name}', so it will not be installed.");
+        return (uri, sha.ToUpperInvariant());
     }
 
-    private static PluginCatalog Parse(byte[] bytes)
+    public static PluginCatalog Parse(byte[] bytes)
     {
         var catalog = JsonSerializer.Deserialize<PluginCatalog>(bytes, JsonOptions)
                       ?? throw new InvalidDataException("The plugin catalog is empty.");
-        if (catalog.SchemaVersion is not (1 or 2) || catalog.Plugins.Count > 500)
+        if (catalog.SchemaVersion != 1 || catalog.Plugins.Count > 500)
             throw new InvalidDataException("The plugin catalog uses an unsupported format.");
-
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var plugin in catalog.Plugins)
+        foreach (var p in catalog.Plugins)
         {
-            if (string.IsNullOrWhiteSpace(plugin.Id) || plugin.Id.Length > 80 ||
-                plugin.Id.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
-                throw new InvalidDataException("The plugin catalog contains an invalid plugin ID.");
-            if (!ids.Add(plugin.Id)) throw new InvalidDataException($"The plugin catalog contains duplicate ID '{plugin.Id}'.");
-            if (string.IsNullOrWhiteSpace(plugin.Name) || plugin.Name.Length > 120 ||
-                string.IsNullOrWhiteSpace(plugin.Description) || plugin.Description.Length > 800)
-                throw new InvalidDataException($"Plugin '{plugin.Id}' has invalid display information.");
-            if (plugin.Type is not ("browser-extension" or "native-adblock" or "sfx-pack" or "tool"))
-                throw new InvalidDataException($"Plugin '{plugin.Id}' has an unsupported plugin type.");
-            if (plugin.Category is not (CategoryExtensions or CategoryAdBlockers or CategoryMusic or CategoryTools or CategorySfx))
-                throw new InvalidDataException($"Plugin '{plugin.Id}' has an unsupported category.");
-            if (string.IsNullOrWhiteSpace(plugin.Version) || plugin.Version.Length > 40)
-                throw new InvalidDataException($"Plugin '{plugin.Id}' has an invalid version.");
-            if (plugin.Type == "browser-extension" && string.IsNullOrWhiteSpace(plugin.ExtensionId))
-                throw new InvalidDataException($"Browser extension '{plugin.Id}' is missing its expected extension ID.");
-            if (plugin.Capabilities.Count > 30 || plugin.Capabilities.Any(value => value.Length > 160))
-                throw new InvalidDataException($"Plugin '{plugin.Id}' contains invalid capability labels.");
+            if (string.IsNullOrWhiteSpace(p.Id) || p.Id.Length > 80 ||
+                p.Id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_'))
+                throw new InvalidDataException($"Invalid plugin ID '{p.Id}'.");
+            if (!ids.Add(p.Id)) throw new InvalidDataException($"Duplicate plugin ID '{p.Id}'.");
+            if (string.IsNullOrWhiteSpace(p.Name) || p.Name.Length > 120 ||
+                string.IsNullOrWhiteSpace(p.Description) || p.Description.Length > 800)
+                throw new InvalidDataException($"Plugin '{p.Id}' has invalid display information.");
+            if (p.Type is not ("browser-extension" or "native-adblock" or "sfx-pack" or "tool"))
+                throw new InvalidDataException($"Plugin '{p.Id}' has unsupported type '{p.Type}'.");
+            if (!Categories.Skip(1).Contains(p.Category))
+                throw new InvalidDataException($"Plugin '{p.Id}' has unsupported category '{p.Category}'.");
+            if (string.IsNullOrWhiteSpace(p.Version) || p.Version.Length > 40)
+                throw new InvalidDataException($"Plugin '{p.Id}' has an invalid version.");
+            if (p.Type == "browser-extension" && string.IsNullOrWhiteSpace(p.ExtensionId))
+                throw new InvalidDataException($"Browser extension '{p.Id}' is missing its extensionId.");
+            if (!p.PendingAsset)
+            {
+                if (string.IsNullOrWhiteSpace(p.Sha256) || p.Sha256.Length != 64)
+                    throw new InvalidDataException($"Plugin '{p.Id}' is missing its pinned SHA-256.");
+                if (string.IsNullOrWhiteSpace(p.AssetName) && string.IsNullOrWhiteSpace(p.PackageUrl))
+                    throw new InvalidDataException($"Plugin '{p.Id}' has no package location.");
+            }
         }
-
         return catalog;
     }
 
@@ -219,11 +161,27 @@ public static class PluginCatalogService
          uri.Host.Equals("raw.githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
          uri.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase));
 
+    private static async Task<byte[]> ReadBoundedAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength is > MaxCatalogBytes)
+            throw new InvalidDataException("The plugin catalog is larger than the allowed size.");
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var output = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+        {
+            if (output.Length + read > MaxCatalogBytes)
+                throw new InvalidDataException("The plugin catalog is larger than the allowed size.");
+            await output.WriteAsync(buffer.AsMemory(0, read), ct);
+        }
+        return output.ToArray();
+    }
+
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays-PluginStore/2.0");
-        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.0");
         return client;
     }
 }

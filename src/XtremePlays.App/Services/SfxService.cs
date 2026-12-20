@@ -5,296 +5,118 @@ using NAudio.Wave.SampleProviders;
 
 namespace XtremePlays.App.Services;
 
-/// <summary>
-/// Pull model shared by every local sound source (SFX, Downloads) that feeds
-/// the AudioMixingRouter mix.
-///
-/// Contract for the consumer (Shell / AudioMixingRouter):
-///  * Exactly ONE consumer pulls at a time. Each pull consumes samples, so if
-///    the call output and the monitor both pulled, each would hear half the
-///    audio. The router must pull ONCE per period and fan the same samples
-///    out to every music buffer (exactly like it already does for browser
-///    process-loopback audio).
-///  * When audio sharing is stopped, Shell may instead pull from a local
-///    monitor player so SFX/downloads are still audible locally. It must
-///    hand over cleanly: stop one consumer before starting the other.
-///  * Format is always the router mix format: 48 kHz, stereo, IEEE float,
-///    interleaved L/R. Sources resample/channel-convert internally.
-///  * ReadSamples runs on the audio thread: it never blocks on disk or UI,
-///    never throws, and zero-fills whatever it cannot supply.
-/// </summary>
-public interface ISfxSampleSource
-{
-    /// <summary>Mixes this source into <paramref name="buffer"/> (additive).
-    /// Returns the number of samples written (always <paramref name="count"/>).</summary>
-    int ReadSamples(float[] buffer, int offset, int count);
-
-    /// <summary>True while at least one sound is audibly playing.</summary>
-    bool HasActiveSounds { get; }
-}
-
-/// <summary>One playable sound in the SFX library.</summary>
 public sealed class SfxSound
 {
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string FilePath { get; set; } = string.Empty;
-
-    /// <summary>"My SFX" for user imports, otherwise the pack's display name.</summary>
     public string PackName { get; set; } = SfxService.UserPackName;
-
-    /// <summary>Hotkey text such as "Ctrl+Alt+1". Data only — Shell owns the
-    /// Win32 RegisterHotKey registration and calls Play(id) when it fires.</summary>
+    public string Category { get; set; } = "Custom";
     public string? Hotkey { get; set; }
-
-    /// <summary>Per-sound volume, 0..2 (1 = original level).</summary>
     public float Volume { get; set; } = 1f;
-
-    public bool IsUserImported =>
-        string.Equals(PackName, SfxService.UserPackName, StringComparison.Ordinal);
+    public bool IsUserImported => PackName == SfxService.UserPackName;
 }
 
-/// <summary>
-/// SFX (soundboard) library + playback.
-///
-/// Sources of sounds:
-///  1. User imports — mp3/wav copied into DataDirectory\Sfx\User so the
-///     original file can move/be deleted without breaking the library.
-///  2. Installed sfx-pack plugins — every manifest.json found under
-///     DataDirectory\Plugins\Installed\*\*\ is read; manifests whose
-///     "type" is "sfx-pack" (or that carry a "sounds" array) contribute
-///     their sounds, grouped by pack name. Nothing is copied; pack files
-///     stay inside the plugin folder and disappear when it is removed.
-///
-/// Persistence: DataDirectory\sfx-library.json holds user sounds plus
-/// hotkey/volume overrides for pack sounds (pack contents themselves are
-/// re-discovered on every Refresh, so plugin install/remove just works).
-///
-/// Playback: each Play() decodes the file with NAudio's AudioFileReader,
-/// normalizes it to 48 kHz stereo float and adds it as an independent
-/// voice, so any number of sounds overlap. Voices are mixed in
-/// ReadSamples, which the router pulls into the same music path as browser
-/// audio — therefore SFX reach both the virtual cable and the monitor.
-/// </summary>
-public sealed class SfxService : ISfxSampleSource, IDisposable
+/// <summary>Soundboard: user imports (copied into Sfx\User) + sfx-pack
+/// plugins (manifest.json with a sounds array). Overlapping voices, pulled
+/// by the local monitor or the sharing router. No copyrighted sounds ship.</summary>
+public sealed class SfxService : ISampleSource, IDisposable
 {
     public const string UserPackName = "My SFX";
-    private const string LibraryFileName = "sfx-library.json";
-    private static readonly string[] SupportedExtensions = [".mp3", ".wav"];
-
+    private static readonly string[] Extensions = [".mp3", ".wav"];
     private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
-    };
+    { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     private readonly object _gate = new();
     private readonly List<SfxSound> _sounds = [];
     private readonly List<Voice> _voices = [];
-    private float _masterVolume = 1f;
+    private float _volume = 1f;
+    private float _peak;
     private bool _disposed;
 
-    public SfxService()
-    {
-        Refresh();
-    }
-
-    /// <summary>Raised after import/remove/rename/hotkey change or Refresh.</summary>
+    public SfxService() => Refresh();
     public event EventHandler? LibraryChanged;
-
-    /// <summary>Raised when a sound starts or the last voice finishes.</summary>
     public event EventHandler? PlaybackStateChanged;
-
-    public IReadOnlyList<SfxSound> Sounds
-    {
-        get { lock (_gate) return _sounds.ToArray(); }
-    }
-
-    /// <summary>Overall SFX volume, 0..2 (1 = original level).</summary>
+    public IReadOnlyList<SfxSound> Sounds { get { lock (_gate) return _sounds.ToArray(); } }
     public float Volume
     {
-        get => Volatile.Read(ref _masterVolume);
-        set => Volatile.Write(ref _masterVolume, Math.Clamp(value, 0f, 2f));
+        get => Volatile.Read(ref _volume);
+        set => Volatile.Write(ref _volume, Math.Clamp(value, 0f, 2f));
     }
+    public bool HasActiveSounds { get { lock (_gate) return _voices.Count > 0; } }
+    public float PeakLevel => Volatile.Read(ref _peak);
 
-    public bool HasActiveSounds
-    {
-        get { lock (_gate) return _voices.Count > 0; }
-    }
-
-    public int ActiveVoiceCount
-    {
-        get { lock (_gate) return _voices.Count; }
-    }
-
-    private static string SfxDirectory => Path.Combine(AppPaths.DataDirectory, "Sfx");
-    private static string UserDirectory => Path.Combine(SfxDirectory, "User");
-    private static string LibraryFile => Path.Combine(AppPaths.DataDirectory, LibraryFileName);
-    private static string InstalledPluginsDirectory =>
-        Path.Combine(AppPaths.DataDirectory, "Plugins", "Installed");
-
-    // ---------------------------------------------------------------- library
-
-    /// <summary>Re-reads the persisted library and re-discovers pack sounds.
-    /// Call after a plugin install/remove and once at startup.</summary>
     public void Refresh()
     {
         var persisted = LoadPersisted();
         var merged = new List<SfxSound>();
-
-        foreach (var user in persisted.UserSounds)
+        merged.AddRange(persisted.UserSounds.Where(s => File.Exists(s.FilePath)));
+        foreach (var pack in DiscoverPackSounds())
         {
-            if (File.Exists(user.FilePath))
-                merged.Add(user);
-        }
-
-        foreach (var packSound in DiscoverPackSounds())
-        {
-            if (persisted.Overrides.TryGetValue(packSound.Id, out var over))
+            if (persisted.Overrides.TryGetValue(pack.Id, out var over))
             {
-                packSound.Hotkey = over.Hotkey;
-                packSound.Volume = Math.Clamp(over.Volume, 0f, 2f);
+                pack.Hotkey = over.Hotkey;
+                pack.Volume = Math.Clamp(over.Volume, 0f, 2f);
             }
-            merged.Add(packSound);
+            merged.Add(pack);
         }
-
         lock (_gate)
         {
             _sounds.Clear();
-            _sounds.AddRange(merged
-                .OrderBy(s => s.IsUserImported ? 0 : 1)
+            _sounds.AddRange(merged.OrderBy(s => s.IsUserImported ? 0 : 1)
                 .ThenBy(s => s.PackName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase));
         }
         LibraryChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Copies an mp3/wav into the SFX user folder and adds it.
-    /// Returns the new sound, or null if the file is missing/unsupported.</summary>
-    public SfxSound? Import(string sourcePath, string? displayName = null)
+    public SfxSound? Import(string sourcePath)
     {
-        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
-            return null;
-        var extension = Path.GetExtension(sourcePath).ToLowerInvariant();
-        if (!SupportedExtensions.Contains(extension))
-            return null;
-
-        Directory.CreateDirectory(UserDirectory);
+        if (!File.Exists(sourcePath)) return null;
+        var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+        if (!Extensions.Contains(ext)) return null;
+        Directory.CreateDirectory(AppPaths.SfxUserDirectory);
         var id = Guid.NewGuid().ToString("N");
-        var safeName = SanitizeFileName(Path.GetFileNameWithoutExtension(sourcePath));
-        var destination = Path.Combine(UserDirectory, $"{id}_{safeName}{extension}");
+        var destination = Path.Combine(AppPaths.SfxUserDirectory,
+            $"{id}_{Sanitize(Path.GetFileNameWithoutExtension(sourcePath))}{ext}");
         File.Copy(sourcePath, destination, overwrite: false);
-
         var sound = new SfxSound
         {
-            Id = id,
-            Name = string.IsNullOrWhiteSpace(displayName)
-                ? Path.GetFileNameWithoutExtension(sourcePath)
-                : displayName.Trim(),
-            FilePath = destination,
-            PackName = UserPackName,
+            Id = id, Name = Path.GetFileNameWithoutExtension(sourcePath),
+            FilePath = destination, PackName = UserPackName, Category = "Custom"
         };
-
         lock (_gate) _sounds.Insert(0, sound);
         SavePersisted();
         LibraryChanged?.Invoke(this, EventArgs.Empty);
         return sound;
     }
 
-    /// <summary>Removes a user-imported sound and its copied file.
-    /// Pack sounds cannot be removed here (remove the plugin instead).</summary>
     public bool Remove(string id)
     {
         SfxSound? sound;
         lock (_gate)
         {
             sound = _sounds.FirstOrDefault(s => s.Id == id);
-            if (sound is null || !sound.IsUserImported)
-                return false;
+            if (sound is null || !sound.IsUserImported) return false;
             _sounds.Remove(sound);
         }
-
-        try { if (File.Exists(sound.FilePath)) File.Delete(sound.FilePath); }
-        catch { /* a locked file must not break the library */ }
-
+        try { if (File.Exists(sound.FilePath)) File.Delete(sound.FilePath); } catch { }
         SavePersisted();
         LibraryChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
 
-    public bool Rename(string id, string newName)
-    {
-        if (string.IsNullOrWhiteSpace(newName))
-            return false;
-        lock (_gate)
-        {
-            var sound = _sounds.FirstOrDefault(s => s.Id == id);
-            if (sound is null || !sound.IsUserImported)
-                return false;
-            sound.Name = newName.Trim();
-        }
-        SavePersisted();
-        LibraryChanged?.Invoke(this, EventArgs.Empty);
-        return true;
-    }
-
-    /// <summary>Stores (or clears, with null/empty) the hotkey for any sound.
-    /// Shell reads Sounds[].Hotkey and registers the global hotkeys itself.</summary>
-    public bool SetHotkey(string id, string? hotkey)
-    {
-        lock (_gate)
-        {
-            var sound = _sounds.FirstOrDefault(s => s.Id == id);
-            if (sound is null)
-                return false;
-            sound.Hotkey = string.IsNullOrWhiteSpace(hotkey) ? null : hotkey.Trim();
-        }
-        SavePersisted();
-        LibraryChanged?.Invoke(this, EventArgs.Empty);
-        return true;
-    }
-
-    public bool SetSoundVolume(string id, float volume)
-    {
-        lock (_gate)
-        {
-            var sound = _sounds.FirstOrDefault(s => s.Id == id);
-            if (sound is null)
-                return false;
-            sound.Volume = Math.Clamp(volume, 0f, 2f);
-        }
-        SavePersisted();
-        return true;
-    }
-
-    // --------------------------------------------------------------- playback
-
-    /// <summary>Starts a sound. Overlapping plays are independent voices;
-    /// pressing the same sound twice layers it. False if unknown/unreadable.</summary>
     public bool Play(string id)
     {
         SfxSound? sound;
         lock (_gate) sound = _sounds.FirstOrDefault(s => s.Id == id);
-        if (sound is null || !File.Exists(sound.FilePath))
-            return false;
-
+        if (sound is null || !File.Exists(sound.FilePath)) return false;
         Voice voice;
-        try
-        {
-            voice = new Voice(sound.FilePath, Math.Clamp(sound.Volume, 0f, 2f));
-        }
-        catch
-        {
-            return false; // corrupt/unsupported file: fail quietly, UI shows status
-        }
-
+        try { voice = new Voice(sound.FilePath, Math.Clamp(sound.Volume, 0f, 2f)); }
+        catch { return false; }
         lock (_gate)
         {
-            if (_disposed)
-            {
-                voice.Dispose();
-                return false;
-            }
+            if (_disposed) { voice.Dispose(); return false; }
             _voices.Add(voice);
         }
         PlaybackStateChanged?.Invoke(this, EventArgs.Empty);
@@ -304,43 +126,27 @@ public sealed class SfxService : ISfxSampleSource, IDisposable
     public void StopAll()
     {
         List<Voice> stopped;
-        lock (_gate)
-        {
-            stopped = [.. _voices];
-            _voices.Clear();
-        }
-        foreach (var voice in stopped)
-            voice.Dispose();
-        if (stopped.Count > 0)
-            PlaybackStateChanged?.Invoke(this, EventArgs.Empty);
+        lock (_gate) { stopped = [.. _voices]; _voices.Clear(); }
+        foreach (var voice in stopped) voice.Dispose();
+        if (stopped.Count > 0) PlaybackStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Audio-thread pull. Additive mix; see ISfxSampleSource.</summary>
     public int ReadSamples(float[] buffer, int offset, int count)
     {
         count -= count % AudioMixingRouter.Channels;
-        if (count <= 0)
-            return 0;
-
-        var master = Volume;
+        if (count <= 0) return 0;
         var finished = new List<Voice>();
+        var peak = 0f;
         lock (_gate)
         {
             foreach (var voice in _voices)
-            {
-                if (!voice.MixInto(buffer, offset, count, master))
-                    finished.Add(voice);
-            }
-            foreach (var voice in finished)
-                _voices.Remove(voice);
+                if (!voice.MixInto(buffer, offset, count, Volume, ref peak)) finished.Add(voice);
+            foreach (var voice in finished) _voices.Remove(voice);
         }
-
+        Volatile.Write(ref _peak, peak);
         if (finished.Count > 0)
         {
-            foreach (var voice in finished)
-                voice.Dispose();
-            // Never raise events on the audio thread synchronously into UI;
-            // subscribers must marshal. Fire-and-forget keeps Read non-blocking.
+            foreach (var voice in finished) voice.Dispose();
             _ = Task.Run(() => PlaybackStateChanged?.Invoke(this, EventArgs.Empty));
         }
         return count;
@@ -352,102 +158,112 @@ public sealed class SfxService : ISfxSampleSource, IDisposable
         StopAll();
     }
 
-    // ------------------------------------------------------------- pack scan
+    internal static ISampleProvider NormalizeToMixFormat(ISampleProvider source)
+    {
+        ISampleProvider current = source;
+        if (current.WaveFormat.Channels == 1) current = new MonoToStereoSampleProvider(current);
+        else if (current.WaveFormat.Channels > 2) current = new FirstTwoChannels(current);
+        if (current.WaveFormat.SampleRate != AudioMixingRouter.SampleRate)
+            current = new WdlResamplingSampleProvider(current, AudioMixingRouter.SampleRate);
+        return current;
+    }
 
-    /// <summary>
-    /// sfx-pack manifest.json shape (inside the plugin zip, next to the files):
-    /// {
-    ///   "type": "sfx-pack",
-    ///   "name": "Meme Pack Vol. 1",
-    ///   "sounds": [
-    ///     { "id": "airhorn", "name": "Air Horn", "file": "airhorn.mp3", "hotkey": "Ctrl+Alt+1" }
-    ///   ]
-    /// }
-    /// "packName" is accepted as an alias for "name". Files must stay inside
-    /// the pack folder (zip-slip style paths are rejected).
-    /// </summary>
+    private sealed class FirstTwoChannels(ISampleProvider source) : ISampleProvider
+    {
+        private float[] _scratch = [];
+        public WaveFormat WaveFormat { get; } =
+            WaveFormat.CreateIeeeFloatWaveFormat(source.WaveFormat.SampleRate, 2);
+        public int Read(Span<float> buffer)
+        {
+            var frames = buffer.Length / 2;
+            var needed = frames * source.WaveFormat.Channels;
+            if (_scratch.Length < needed) _scratch = new float[needed];
+            var read = source.Read(_scratch.AsSpan(0, needed));
+            var readFrames = read / source.WaveFormat.Channels;
+            for (var i = 0; i < readFrames; i++)
+            {
+                buffer[i * 2] = _scratch[i * source.WaveFormat.Channels];
+                buffer[i * 2 + 1] = _scratch[i * source.WaveFormat.Channels + 1];
+            }
+            return readFrames * 2;
+        }
+    }
+
+    private sealed class Voice : IDisposable
+    {
+        private readonly AudioFileReader _reader;
+        private readonly ISampleProvider _normalized;
+        private readonly float _volume;
+        private float[] _scratch = [];
+        public Voice(string filePath, float volume)
+        {
+            _reader = new AudioFileReader(filePath);
+            _normalized = NormalizeToMixFormat(_reader);
+            _volume = volume;
+        }
+        public bool MixInto(float[] buffer, int offset, int count, float master, ref float peak)
+        {
+            if (_scratch.Length < count) _scratch = new float[count];
+            var read = _normalized.Read(_scratch.AsSpan(0, count));
+            for (var i = 0; i < read; i++)
+            {
+                var sample = _scratch[i] * _volume * master;
+                buffer[offset + i] += sample;
+                peak = Math.Max(peak, Math.Abs(sample));
+            }
+            return read >= count;
+        }
+        public void Dispose() => _reader.Dispose();
+    }
+
     private static List<SfxSound> DiscoverPackSounds()
     {
         var result = new List<SfxSound>();
-        if (!Directory.Exists(InstalledPluginsDirectory))
-            return result;
-
+        if (!Directory.Exists(AppPaths.InstalledPluginsDirectory)) return result;
         foreach (var manifestPath in Directory.EnumerateFiles(
-                     InstalledPluginsDirectory, "manifest.json", SearchOption.AllDirectories))
+                     AppPaths.InstalledPluginsDirectory, "manifest.json", SearchOption.AllDirectories))
         {
             try
             {
-                var packDirectory = Path.GetDirectoryName(manifestPath)!;
-                using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
-                var root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object)
+                var packDir = Path.GetDirectoryName(manifestPath)!;
+                using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                if (!root.TryGetProperty("sounds", out var sounds) || sounds.ValueKind != JsonValueKind.Array)
                     continue;
-
                 var type = GetString(root, "type");
-                if (!root.TryGetProperty("sounds", out var sounds) ||
-                    sounds.ValueKind != JsonValueKind.Array)
-                    continue;
-                if (type is not null &&
-                    !string.Equals(type, "sfx-pack", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var packName = GetString(root, "name") ?? GetString(root, "packName")
-                               ?? Path.GetFileName(packDirectory);
-                var packSlug = SanitizeFileName(
-                    Path.GetRelativePath(InstalledPluginsDirectory, packDirectory)
-                        .Replace(Path.DirectorySeparatorChar, '-'));
-
+                if (type is not null && !type.Equals("sfx-pack", StringComparison.OrdinalIgnoreCase)) continue;
+                var packName = GetString(root, "name") ?? GetString(root, "packName") ?? Path.GetFileName(packDir);
+                var slug = Sanitize(Path.GetRelativePath(AppPaths.InstalledPluginsDirectory, packDir)
+                    .Replace(Path.DirectorySeparatorChar, '-'));
                 foreach (var entry in sounds.EnumerateArray())
                 {
                     var file = GetString(entry, "file");
-                    if (string.IsNullOrWhiteSpace(file))
-                        continue;
-                    var extension = Path.GetExtension(file).ToLowerInvariant();
-                    if (!SupportedExtensions.Contains(extension))
-                        continue;
-
-                    var fullPath = Path.GetFullPath(Path.Combine(packDirectory, file));
-                    var packRoot = Path.TrimEndingDirectorySeparator(
-                        Path.GetFullPath(packDirectory)) + Path.DirectorySeparatorChar;
-                    if (!fullPath.StartsWith(packRoot, StringComparison.OrdinalIgnoreCase) ||
-                        !File.Exists(fullPath))
-                        continue;
-
-                    var soundId = GetString(entry, "id")
-                                  ?? Path.GetFileNameWithoutExtension(file);
+                    if (string.IsNullOrWhiteSpace(file)) continue;
+                    if (!Extensions.Contains(Path.GetExtension(file).ToLowerInvariant())) continue;
+                    var full = Path.GetFullPath(Path.Combine(packDir, file));
+                    var rootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(packDir)) + Path.DirectorySeparatorChar;
+                    if (!full.StartsWith(rootPath, StringComparison.OrdinalIgnoreCase) || !File.Exists(full)) continue;
                     result.Add(new SfxSound
                     {
-                        Id = $"pack:{packSlug}:{soundId}",
-                        Name = GetString(entry, "name")
-                               ?? Path.GetFileNameWithoutExtension(file),
-                        FilePath = fullPath,
-                        PackName = packName,
-                        Hotkey = GetString(entry, "hotkey"),
+                        Id = $"pack:{slug}:{GetString(entry, "id") ?? Path.GetFileNameWithoutExtension(file)}",
+                        Name = GetString(entry, "name") ?? Path.GetFileNameWithoutExtension(file),
+                        FilePath = full, PackName = packName,
+                        Category = GetString(entry, "category") ?? "Custom",
+                        Hotkey = GetString(entry, "hotkey")
                     });
                 }
             }
-            catch
-            {
-                // One broken pack manifest must not hide every other pack.
-            }
+            catch { /* one broken pack must not hide the rest */ }
         }
         return result;
     }
-
-    private static string? GetString(JsonElement element, string property) =>
-        element.TryGetProperty(property, out var value) &&
-        value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
-
-    // ------------------------------------------------------------ persistence
 
     private sealed class PersistedLibrary
     {
         public List<SfxSound> UserSounds { get; set; } = [];
         public Dictionary<string, SoundOverride> Overrides { get; set; } = new();
     }
-
     private sealed class SoundOverride
     {
         public string? Hotkey { get; set; }
@@ -456,142 +272,44 @@ public sealed class SfxService : ISfxSampleSource, IDisposable
 
     private PersistedLibrary LoadPersisted()
     {
-        try
+        foreach (var file in new[] { AppPaths.SfxLibraryFile, AppPaths.SfxLibraryFile + ".bak" })
         {
-            if (!File.Exists(LibraryFile))
-                return new PersistedLibrary();
-            return JsonSerializer.Deserialize<PersistedLibrary>(
-                       File.ReadAllText(LibraryFile), JsonOptions)
-                   ?? new PersistedLibrary();
+            try
+            {
+                if (!File.Exists(file)) continue;
+                var data = JsonSerializer.Deserialize<PersistedLibrary>(File.ReadAllText(file), JsonOptions);
+                if (data is not null) return data;
+            }
+            catch (Exception ex) { CrashLog.Write("SfxLibraryLoad", ex); }
         }
-        catch
-        {
-            return new PersistedLibrary(); // corrupt file: start clean, never crash
-        }
+        return new PersistedLibrary();
     }
 
     private void SavePersisted()
     {
-        PersistedLibrary persisted;
-        lock (_gate)
-        {
-            persisted = new PersistedLibrary
-            {
-                UserSounds = _sounds.Where(s => s.IsUserImported).ToList(),
-                Overrides = _sounds
-                    .Where(s => !s.IsUserImported &&
-                                (s.Hotkey is not null || Math.Abs(s.Volume - 1f) > 0.001f))
-                    .ToDictionary(
-                        s => s.Id,
-                        s => new SoundOverride { Hotkey = s.Hotkey, Volume = s.Volume }),
-            };
-        }
-
+        var previous = LoadPersisted();
+        List<SfxSound> user;
+        lock (_gate) user = _sounds.Where(s => s.IsUserImported).ToList();
+        var data = new PersistedLibrary { UserSounds = user, Overrides = previous.Overrides };
         try
         {
-            Directory.CreateDirectory(AppPaths.DataDirectory);
-            var temporary = LibraryFile + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(persisted, JsonOptions));
-            File.Move(temporary, LibraryFile, overwrite: true);
+            var tmp = AppPaths.SfxLibraryFile + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(data, JsonOptions));
+            if (File.Exists(AppPaths.SfxLibraryFile))
+                File.Copy(AppPaths.SfxLibraryFile, AppPaths.SfxLibraryFile + ".bak", overwrite: true);
+            File.Move(tmp, AppPaths.SfxLibraryFile, overwrite: true);
         }
-        catch
-        {
-            // Persistence failure must not break playback; next change retries.
-        }
+        catch (Exception ex) { CrashLog.Write("SfxLibrarySave", ex); }
     }
 
-    private static string SanitizeFileName(string name)
+    internal static string Sanitize(string name)
     {
-        foreach (var invalid in Path.GetInvalidFileNameChars())
-            name = name.Replace(invalid, '-');
-        name = name.Trim();
-        return name.Length == 0 ? "sound" : name;
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(name.Select(c => invalid.Contains(c) ? '-' : c).ToArray()).Trim();
+        return cleaned.Length == 0 ? "sound" : cleaned[..Math.Min(cleaned.Length, 60)];
     }
 
-    // ----------------------------------------------------------------- voice
-
-    /// <summary>One playing sound, normalized to the router mix format.</summary>
-    private sealed class Voice : IDisposable
-    {
-        private readonly AudioFileReader _reader;
-        private readonly ISampleProvider _normalized;
-        private readonly float _volume;
-        private float[] _scratch = [];
-
-        public Voice(string filePath, float volume)
-        {
-            _volume = volume;
-            _reader = new AudioFileReader(filePath);
-            _normalized = NormalizeToMixFormat(_reader);
-        }
-
-        /// <summary>Adds this voice into the buffer. False when finished.</summary>
-        public bool MixInto(float[] buffer, int offset, int count, float masterVolume)
-        {
-            if (_scratch.Length < count)
-                _scratch = new float[count];
-
-            int read;
-            try
-            {
-                read = _normalized.Read(_scratch.AsSpan(0, count));
-            }
-            catch
-            {
-                return false;
-            }
-            if (read <= 0)
-                return false;
-
-            var gain = _volume * masterVolume;
-            for (var i = 0; i < read; i++)
-                buffer[offset + i] += _scratch[i] * gain;
-            return read >= count; // short read = end of file after this block
-        }
-
-        public void Dispose()
-        {
-            try { _reader.Dispose(); } catch { }
-        }
-    }
-
-    /// <summary>Any mp3/wav (mono/stereo/multi, any rate) → 48 kHz stereo float.
-    /// NOTE: DownloadService carries the same helper; when integrating, lift
-    /// this into one shared AudioSampleNormalizer to avoid drift.</summary>
-    internal static ISampleProvider NormalizeToMixFormat(ISampleProvider source)
-    {
-        var provider = source;
-        if (provider.WaveFormat.Channels == 1)
-            provider = new MonoToStereoSampleProvider(provider);
-        else if (provider.WaveFormat.Channels > AudioMixingRouter.Channels)
-            provider = new FirstTwoChannelsProvider(provider);
-
-        if (provider.WaveFormat.SampleRate != AudioMixingRouter.SampleRate)
-            provider = new WdlResamplingSampleProvider(provider, AudioMixingRouter.SampleRate);
-        return provider;
-    }
-
-    private sealed class FirstTwoChannelsProvider(ISampleProvider source) : ISampleProvider
-    {
-        private float[] _scratch = [];
-        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(
-            source.WaveFormat.SampleRate, AudioMixingRouter.Channels);
-
-        public int Read(Span<float> buffer)
-        {
-            var sourceChannels = source.WaveFormat.Channels;
-            var frames = buffer.Length / AudioMixingRouter.Channels;
-            var needed = frames * sourceChannels;
-            if (_scratch.Length < needed)
-                _scratch = new float[needed];
-            var read = source.Read(_scratch.AsSpan(0, needed));
-            var readFrames = read / sourceChannels;
-            for (var frame = 0; frame < readFrames; frame++)
-            {
-                buffer[frame * 2] = _scratch[frame * sourceChannels];
-                buffer[frame * 2 + 1] = _scratch[frame * sourceChannels + 1];
-            }
-            return readFrames * AudioMixingRouter.Channels;
-        }
-    }
+    private static string? GetString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
 }

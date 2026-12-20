@@ -19,6 +19,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate plugin catalog
+        shell: pwsh
+        run: ./scripts/Validate-Catalog.ps1
+
       - name: Install .NET 10
         uses: actions/setup-dotnet@v6
         with:
@@ -101,6 +105,9 @@ jobs:
             'artifacts/plugins/XtremePlays-Plugin-BraveAdBlock-0.13.5-win-x64.zip'
           )
           foreach ($asset in $pluginAssets) { if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Plugin package is missing: $asset" } }
+          # SponsorBlock/DeArrow/ReturnYouTubeDislike/Music Downloader packs
+          # are uploaded to this release manually right after publish
+          # (catalog releaseTag v3.0.0, SHA-256 pinned).
           gh release upload $env:GITHUB_REF_NAME @pluginAssets --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Could not upload the optional plugin packages.' }
 

@@ -17,6 +17,10 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
+      - name: Validate plugin catalog
+        shell: pwsh
+        run: ./scripts/Validate-Catalog.ps1
+
       - name: Install .NET 10
         uses: actions/setup-dotnet@v6
         with:
@@ -37,4 +41,15 @@ jobs:
           dotnet restore src/XtremePlays.App/XtremePlays.App.csproj --configfile NuGet.Config -r win-x64
           if ($LASTEXITCODE -ne 0) { throw 'Restore failed.' }
           dotnet build src/XtremePlays.App/XtremePlays.App.csproj --configuration Release --runtime win-x64 --no-restore
-          if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed.' }
+
+      - name: Build Setup (compile check with placeholder payloads)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path artifacts/velopack -Force | Out-Null
+          Set-Content -LiteralPath artifacts/velopack/XtremePlays-win-Setup.exe -Value 'placeholder' -NoNewline
+          if (-not (Test-Path packaging/third-party/VBCABLE_Driver_Pack45.zip)) {
+            Set-Content -LiteralPath packaging/third-party/VBCABLE_Driver_Pack45.zip -Value 'placeholder' -NoNewline
+          }
+          dotnet build src/XtremePlays.Setup/XtremePlays.Setup.csproj --configuration Release --runtime win-x64
+          if ($LASTEXITCODE -ne 0) { throw 'Setup build failed.' }

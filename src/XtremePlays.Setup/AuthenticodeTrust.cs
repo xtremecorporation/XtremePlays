@@ -2,10 +2,10 @@ using System.Runtime.InteropServices;
 
 namespace XtremePlays.Setup;
 
+/// <summary>Authenticode verification through WinVerifyTrust.</summary>
 internal static class AuthenticodeTrust
 {
     private static readonly Guid GenericVerifyV2 = new("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
-
     private const uint UiChoiceNone = 2;
     private const uint UnionChoiceFile = 1;
     private const uint StateActionVerify = 1;
@@ -19,7 +19,6 @@ internal static class AuthenticodeTrust
             StructSize = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
             FilePath = pathPointer
         };
-
         var fileInfoPointer = Marshal.AllocHGlobal(Marshal.SizeOf<WinTrustFileInfo>());
         try
         {
@@ -32,7 +31,6 @@ internal static class AuthenticodeTrust
                 FileInfo = fileInfoPointer,
                 StateAction = StateActionVerify
             };
-
             var actionId = GenericVerifyV2;
             var result = WinVerifyTrust(IntPtr.Zero, ref actionId, ref trustData);
             if (trustData.StateData != IntPtr.Zero)
@@ -52,7 +50,7 @@ internal static class AuthenticodeTrust
     }
 
     [DllImport("wintrust.dll", ExactSpelling = true, PreserveSig = true)]
-    private static extern int WinVerifyTrust(IntPtr windowHandle, ref Guid actionId, ref WinTrustData trustData);
+    private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid actionId, ref WinTrustData trustData);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WinTrustFileInfo

@@ -5,174 +5,173 @@ using NAudio.Wave;
 
 namespace XtremePlays.App.Services;
 
+/// <summary>Pull source for local audio (SFX, Downloads). 48 kHz stereo
+/// float interleaved, additive mix, exactly one consumer at a time,
+/// never blocks/throws on the audio thread.</summary>
+public interface ISampleSource
+{
+    int ReadSamples(float[] buffer, int offset, int count);
+    bool HasActiveSounds { get; }
+    float PeakLevel { get; }
+}
+
+/// <summary>Browser process-loopback music + microphones mixed to a virtual
+/// cable (call) and optional monitors. Voice goes to the cable only (no
+/// monitor feedback); music + local SFX/Downloads go everywhere.
+/// 3.0: soft limiter instead of hard clipping, RMS+peak levels, device
+/// errors surface through Faulted instead of failing silently.</summary>
 public sealed class AudioMixingRouter : IDisposable
 {
     public const int SampleRate = 48_000;
     public const int Channels = 2;
     public static WaveFormat MixFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels);
 
-    private readonly List<FloatAudioBuffer> _voiceBuffers = [];
-    private readonly List<FloatAudioBuffer> _musicBuffers = [];
-    private readonly List<FloatAudioBuffer> _extraBuffers = [];
-    private CancellationTokenSource? _extraPumpCancellation;
-
-    /// <summary>Extra stereo float source (SFX + offline downloads) mixed into every output.</summary>
-    public Func<float[], int>? ExtraSampleSource { get; set; }
-    private readonly List<MixingWaveProvider> _mixers = [];
-    private readonly List<MMDevice> _microphoneDevices = [];
-    private readonly List<MMDevice> _outputDevices = [];
-    private readonly List<WasapiRecorder> _microphoneRecorders = [];
+    private readonly List<FloatBuffer> _voiceBuffers = [];
+    private readonly List<FloatBuffer> _musicBuffers = [];
+    private readonly List<Mixer> _mixers = [];
+    private readonly List<MMDevice> _devices = [];
+    private readonly List<WasapiRecorder> _micRecorders = [];
     private readonly List<WasapiPlayer> _players = [];
-    private MMDeviceEnumerator? _deviceEnumerator;
-    private WasapiRecorder? _browserAudioRecorder;
+    private MMDeviceEnumerator? _enumerator;
+    private WasapiRecorder? _browserRecorder;
+    private ISampleSource[] _localSources = [];
+    private readonly float[] _localScratch = new float[SampleRate * Channels / 10];
 
     public bool IsRunning { get; private set; }
     public float VoiceLevel => _mixers.FirstOrDefault()?.VoiceLevel ?? 0;
     public float MusicLevel => _mixers.FirstOrDefault()?.MusicLevel ?? 0;
     public float OutputLevel => _mixers.FirstOrDefault()?.OutputLevel ?? 0;
+    public event EventHandler<string>? Faulted;
 
     [SupportedOSPlatform("windows10.0.19041")]
     public async Task StartAsync(
-        IReadOnlyCollection<string> microphoneIds,
-        string callOutputId,
-        IReadOnlyCollection<string> monitorOutputIds,
-        uint browserProcessId,
-        float voiceGain,
-        float musicGain,
-        float masterGain,
-        bool voiceMuted,
-        bool musicMuted)
+        IReadOnlyCollection<string> microphoneIds, string callOutputId,
+        IReadOnlyCollection<string> monitorOutputIds, uint browserProcessId,
+        float voiceGain, float musicGain, float masterGain,
+        bool voiceMuted, bool musicMuted, IReadOnlyList<ISampleSource> localSources, bool noiseReduction = true)
     {
         Stop();
-
         try
         {
-            var selectedMicrophoneIds = microphoneIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToArray();
-            if (selectedMicrophoneIds.Length == 0)
+            var mics = microphoneIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray();
+            if (mics.Length == 0)
                 throw new InvalidOperationException("Choose at least one active microphone for the voice input.");
-
-            var selectedOutputIds = new[] { callOutputId }
+            var outputs = new[] { callOutputId }
                 .Concat(monitorOutputIds.Where(id => !string.IsNullOrWhiteSpace(id)))
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
-            if (selectedOutputIds.Length == 0)
-                throw new InvalidOperationException("Choose an output device for the mixed audio.");
+                .Distinct().ToArray();
+            _localSources = localSources.ToArray();
+            _enumerator = new MMDeviceEnumerator();
 
-            _deviceEnumerator = new MMDeviceEnumerator();
-            foreach (var microphoneId in selectedMicrophoneIds)
+            var micDevices = mics.Select(id => GetDevice(id, DataFlow.Capture)).ToList();
+            var outputDevices = outputs.Select(id => GetDevice(id, DataFlow.Render)).ToList();
+            _devices.AddRange(micDevices);
+            _devices.AddRange(outputDevices);
+
+            foreach (var _ in outputDevices)
             {
-                var microphone = _deviceEnumerator.GetDevice(microphoneId);
-                if (microphone.DataFlow != DataFlow.Capture)
-                {
-                    microphone.Dispose();
-                    throw new InvalidOperationException("Each selected voice input must be a Capture microphone.");
-                }
-                _microphoneDevices.Add(microphone);
+                _voiceBuffers.Add(new FloatBuffer(SampleRate * Channels));
+                _musicBuffers.Add(new FloatBuffer(SampleRate * Channels));
             }
 
-            foreach (var outputId in selectedOutputIds)
-            {
-                var output = _deviceEnumerator.GetDevice(outputId);
-                if (output.DataFlow != DataFlow.Render)
-                {
-                    output.Dispose();
-                    throw new InvalidOperationException("Each selected audio output must be a Render device.");
-                }
-                _outputDevices.Add(output);
-            }
-
-            foreach (var _ in _outputDevices)
-            {
-                _voiceBuffers.Add(new FloatAudioBuffer(SampleRate * Channels));
-                _musicBuffers.Add(new FloatAudioBuffer(SampleRate * Channels));
-            }
-
-            foreach (var microphone in _microphoneDevices)
+            foreach (var mic in micDevices)
             {
                 var recorder = new WasapiRecorderBuilder()
-                    .WithDevice(microphone)
-                    .WithFormat(MixFormat)
-                    .WithBufferLength(50)
-                    .Build();
-                // Voice goes to the virtual call cable only. Local monitor speakers
-                // should play the browser music without feeding the microphone back.
-                var callVoiceBuffer = _voiceBuffers[0];
+                    .WithDevice(mic).WithFormat(MixFormat).WithBufferLength(50).Build();
+                var callVoice = _voiceBuffers[0]; // voice: cable only
+                var denoiser = new VoiceDenoiser();
+                var scratch = new float[SampleRate * Channels / 10];
                 recorder.DataAvailable += (buffer, _, _, _) =>
                 {
                     var samples = MemoryMarshal.Cast<byte, float>(buffer);
-                    callVoiceBuffer.Write(samples);
+                    if (!noiseReduction) { callVoice.Write(samples); return; }
+                    var n = Math.Min(samples.Length, scratch.Length);
+                    samples[..n].CopyTo(scratch);
+                    denoiser.Process(scratch.AsSpan(0, n));
+                    callVoice.Write(scratch.AsSpan(0, n));
                 };
-                _microphoneRecorders.Add(recorder);
+                recorder.RecordingStopped += (_, e) => ReportFault("Microphone", e.Exception);
+                _micRecorders.Add(recorder);
             }
 
-            _browserAudioRecorder = await new WasapiRecorderBuilder()
-                .WithFormat(MixFormat)
-                .WithBufferLength(50)
+            _browserRecorder = await new WasapiRecorderBuilder()
+                .WithFormat(MixFormat).WithBufferLength(50)
                 .WithProcessLoopback(browserProcessId, ProcessLoopbackMode.IncludeTargetProcessTree)
                 .BuildAsync();
-
-            for (var index = 0; index < _outputDevices.Count; index++)
+            var musicTargets = _musicBuffers.ToArray();
+            _browserRecorder.DataAvailable += (buffer, _, _, _) =>
             {
-                while (_extraBuffers.Count <= index) _extraBuffers.Add(new FloatAudioBuffer(SampleRate * Channels));
-                var mixer = new MixingWaveProvider(_voiceBuffers[index], _musicBuffers[index], _extraBuffers[index]);
+                var samples = MemoryMarshal.Cast<byte, float>(buffer);
+                foreach (var target in musicTargets) target.Write(samples);
+                PullLocalSources(samples.Length, musicTargets);
+            };
+            _browserRecorder.RecordingStopped += (_, e) => ReportFault("Browser audio", e.Exception);
+
+            for (var i = 0; i < outputDevices.Count; i++)
+            {
+                var mixer = new Mixer(_voiceBuffers[i], _musicBuffers[i]);
                 mixer.SetGains(voiceGain, musicGain, masterGain);
                 mixer.SetMutes(voiceMuted, musicMuted);
                 var player = new WasapiPlayerBuilder()
-                    .WithDevice(_outputDevices[index])
-                    .WithSharedMode()
-                    .WithLatency(100)
-                    .Build();
+                    .WithDevice(outputDevices[i]).WithSharedMode().WithLatency(100).Build();
                 player.Init(mixer);
+                player.PlaybackStopped += (_, e) => ReportFault("Audio output", e.Exception);
                 _mixers.Add(mixer);
                 _players.Add(player);
             }
 
-            var musicTargets = _musicBuffers.ToArray();
-            _browserAudioRecorder.DataAvailable += (buffer, _, _, _) =>
-            {
-                var samples = MemoryMarshal.Cast<byte, float>(buffer);
-                foreach (var target in musicTargets) target.Write(samples);
-            };
-
-            _extraPumpCancellation = new CancellationTokenSource();
-            _ = PumpExtraSourceAsync(_extraPumpCancellation.Token);
             foreach (var player in _players) player.Play();
-            foreach (var recorder in _microphoneRecorders) recorder.StartRecording();
-            _browserAudioRecorder.StartRecording();
+            foreach (var recorder in _micRecorders) recorder.StartRecording();
+            _browserRecorder.StartRecording();
             IsRunning = true;
+            CrashLog.Step("Audio sharing started");
         }
-        catch
-        {
-            Stop();
-            throw;
-        }
+        catch { Stop(); throw; }
     }
 
-    private async Task PumpExtraSourceAsync(CancellationToken cancellationToken)
+    private MMDevice GetDevice(string id, DataFlow expected)
     {
-        var buffer = new float[SampleRate * Channels / 20]; // 50 ms
-        while (!cancellationToken.IsCancellationRequested)
+        MMDevice device;
+        try { device = _enumerator!.GetDevice(id); }
+        catch (Exception ex)
         {
-            try
-            {
-                var source = ExtraSampleSource;
-                if (source is not null)
-                {
-                    Array.Clear(buffer);
-                    var read = source(buffer);
-                    if (read > 0)
-                        foreach (var target in _extraBuffers) target.Write(buffer.AsSpan(0, Math.Min(read, buffer.Length)));
-                }
-                await Task.Delay(50, cancellationToken);
-            }
-            catch (OperationCanceledException) { break; }
-            catch { await Task.Delay(200, cancellationToken).ContinueWith(_ => { }); }
+            throw new InvalidOperationException(
+                "A selected audio device is no longer available. Refresh devices and choose again.", ex);
         }
+        if (device.DataFlow != expected)
+        {
+            device.Dispose();
+            throw new InvalidOperationException($"Selected device is not a {expected} device.");
+        }
+        return device;
     }
 
-    public void SetGains(float voiceGain, float musicGain, float masterGain)
+    private void PullLocalSources(int sampleCount, FloatBuffer[] targets)
     {
-        foreach (var mixer in _mixers) mixer.SetGains(voiceGain, musicGain, masterGain);
+        if (_localSources.Length == 0) return;
+        var count = Math.Min(sampleCount, _localScratch.Length);
+        count -= count % Channels;
+        if (count <= 0) return;
+        Array.Clear(_localScratch, 0, count);
+        var any = false;
+        foreach (var source in _localSources)
+        {
+            try { source.ReadSamples(_localScratch, 0, count); any |= source.HasActiveSounds; }
+            catch { /* audio thread: never throw */ }
+        }
+        if (!any) return;
+        foreach (var target in targets) target.Write(_localScratch.AsSpan(0, count));
+    }
+
+    private void ReportFault(string what, Exception? exception)
+    {
+        if (exception is null || !IsRunning) return;
+        CrashLog.Write("AudioRouter", exception);
+        Faulted?.Invoke(this, $"{what} stopped: {exception.Message}");
+    }
+
+    public void SetGains(float voice, float music, float master)
+    {
+        foreach (var mixer in _mixers) mixer.SetGains(voice, music, master);
     }
 
     public void SetMutes(bool voiceMuted, bool musicMuted)
@@ -182,169 +181,156 @@ public sealed class AudioMixingRouter : IDisposable
 
     public void Stop()
     {
+        var wasRunning = IsRunning;
         IsRunning = false;
-        _extraPumpCancellation?.Cancel();
-        _extraPumpCancellation = null;
-        foreach (var recorder in _microphoneRecorders)
-            try { recorder.StopRecording(); } catch { }
-        try { _browserAudioRecorder?.StopRecording(); } catch { }
-        foreach (var player in _players)
-            try { player.Stop(); } catch { }
-
-        foreach (var recorder in _microphoneRecorders) TryDispose(recorder);
-        TryDispose(_browserAudioRecorder);
-        foreach (var player in _players) TryDispose(player);
-        foreach (var device in _microphoneDevices) TryDispose(device);
-        foreach (var device in _outputDevices) TryDispose(device);
-        TryDispose(_deviceEnumerator);
-
-        _microphoneRecorders.Clear();
-        _browserAudioRecorder = null;
-        _players.Clear();
-        _microphoneDevices.Clear();
-        _outputDevices.Clear();
-        _deviceEnumerator = null;
-        _mixers.Clear();
-        _voiceBuffers.Clear();
-        _musicBuffers.Clear();
-        _extraBuffers.Clear();
+        foreach (var r in _micRecorders) try { r.StopRecording(); } catch { }
+        try { _browserRecorder?.StopRecording(); } catch { }
+        foreach (var p in _players) try { p.Stop(); } catch { }
+        foreach (var r in _micRecorders) TryDispose(r);
+        TryDispose(_browserRecorder);
+        foreach (var p in _players) TryDispose(p);
+        foreach (var d in _devices) TryDispose(d);
+        TryDispose(_enumerator);
+        _micRecorders.Clear(); _browserRecorder = null; _players.Clear();
+        _devices.Clear(); _enumerator = null; _mixers.Clear();
+        _voiceBuffers.Clear(); _musicBuffers.Clear(); _localSources = [];
+        if (wasRunning) CrashLog.Step("Audio sharing stopped");
     }
 
     public void Dispose() => Stop();
+    private static void TryDispose(IDisposable? item) { try { item?.Dispose(); } catch { } }
 
-    private static void TryDispose(IDisposable? resource)
+    /// <summary>Soft limiter: transparent below 0.85, tanh knee above.</summary>
+    internal static float Limit(float sample)
     {
-        try { resource?.Dispose(); } catch { }
+        var a = Math.Abs(sample);
+        if (a <= 0.85f) return sample;
+        var limited = 0.85f + 0.15f * MathF.Tanh((a - 0.85f) / 0.15f);
+        return Math.Sign(sample) * limited;
     }
 
-    private sealed class MixingWaveProvider(FloatAudioBuffer voiceBuffer, FloatAudioBuffer musicBuffer, FloatAudioBuffer extraBuffer) : IWaveProvider
+    /// <summary>Managed voice cleanup (zero-cost, no native DLL): 80 Hz
+    /// high-pass removes rumble/fan hum, adaptive noise gate fades steady
+    /// background noise between speech. Not Krisp/RNNoise-grade AI, but
+    /// removes constant fan/room noise. Audio-thread safe, no allocation.</summary>
+    private sealed class VoiceDenoiser
     {
-        private float _voiceGain = 1;
-        private float _musicGain = 1;
-        private float _masterGain = 1;
-        private int _voiceMuted;
-        private int _musicMuted;
-        private float _voiceLevel;
-        private float _musicLevel;
-        private float _outputLevel;
+        private float _hpL, _hpR, _inL, _inR, _env, _floor = 0.004f, _gain = 1f;
+        public void Process(Span<float> s)
+        {
+            for (var i = 0; i + 1 < s.Length; i += 2)
+            {
+                // one-pole high-pass ~80Hz @48k
+                _hpL = 0.989f * (_hpL + s[i] - _inL); _inL = s[i];
+                _hpR = 0.989f * (_hpR + s[i + 1] - _inR); _inR = s[i + 1];
+                var level = Math.Max(Math.Abs(_hpL), Math.Abs(_hpR));
+                _env = Math.Max(level, _env * 0.9995f);
+                if (_env < _floor * 2f) _floor = _floor * 0.999f + _env * 0.001f;
+                var threshold = Math.Max(0.012f, _floor * 3.5f);
+                var target = _env > threshold ? 1f : 0.12f;
+                _gain += (target - _gain) * (target > _gain ? 0.02f : 0.0008f);
+                s[i] = _hpL * _gain; s[i + 1] = _hpR * _gain;
+            }
+        }
+    }
 
+    private sealed class Mixer(FloatBuffer voice, FloatBuffer music) : IWaveProvider
+    {
+        private float _voiceGain = 1, _musicGain = 1, _masterGain = 1;
+        private int _voiceMuted, _musicMuted;
+        private float _voiceLevel, _musicLevel, _outputLevel;
         public WaveFormat WaveFormat => MixFormat;
         public float VoiceLevel => Volatile.Read(ref _voiceLevel);
         public float MusicLevel => Volatile.Read(ref _musicLevel);
         public float OutputLevel => Volatile.Read(ref _outputLevel);
 
-        public void SetGains(float voiceGain, float musicGain, float masterGain)
+        public void SetGains(float v, float m, float master)
         {
-            Volatile.Write(ref _voiceGain, ClampGain(voiceGain));
-            Volatile.Write(ref _musicGain, ClampGain(musicGain));
-            Volatile.Write(ref _masterGain, ClampGain(masterGain));
+            Volatile.Write(ref _voiceGain, Math.Clamp(v, 0, 2));
+            Volatile.Write(ref _musicGain, Math.Clamp(m, 0, 2));
+            Volatile.Write(ref _masterGain, Math.Clamp(master, 0, 2));
         }
-
-        public void SetMutes(bool voiceMuted, bool musicMuted)
+        public void SetMutes(bool v, bool m)
         {
-            Volatile.Write(ref _voiceMuted, voiceMuted ? 1 : 0);
-            Volatile.Write(ref _musicMuted, musicMuted ? 1 : 0);
+            Volatile.Write(ref _voiceMuted, v ? 1 : 0);
+            Volatile.Write(ref _musicMuted, m ? 1 : 0);
         }
 
         public int Read(Span<byte> destination)
         {
-            int sampleBytes = destination.Length - destination.Length % sizeof(float);
-            Span<float> samples = MemoryMarshal.Cast<byte, float>(destination[..sampleBytes]);
+            var sampleBytes = destination.Length - destination.Length % sizeof(float);
+            var samples = MemoryMarshal.Cast<byte, float>(destination[..sampleBytes]);
             samples.Clear();
-
-            float voiceGain = Volatile.Read(ref _voiceMuted) == 1 ? 0 : Volatile.Read(ref _voiceGain);
-            float musicGain = Volatile.Read(ref _musicMuted) == 1 ? 0 : Volatile.Read(ref _musicGain);
-            float masterGain = Volatile.Read(ref _masterGain);
-            float voicePeak = voiceBuffer.MixInto(samples, voiceGain);
-            float musicPeak = musicBuffer.MixInto(samples, musicGain);
-            extraBuffer.MixInto(samples, 1f);
-            float outputPeak = 0;
-
-            for (int i = 0; i < samples.Length; i++)
+            var voicePeak = Volatile.Read(ref _voiceMuted) == 1
+                ? voice.Drain(samples.Length)
+                : voice.MixInto(samples, Volatile.Read(ref _voiceGain));
+            var musicPeak = Volatile.Read(ref _musicMuted) == 1
+                ? music.Drain(samples.Length)
+                : music.MixInto(samples, Volatile.Read(ref _musicGain));
+            var master = Volatile.Read(ref _masterGain);
+            var outputPeak = 0f;
+            for (var i = 0; i < samples.Length; i++)
             {
-                float mixed = samples[i] * masterGain;
-                mixed = Math.Clamp(mixed, -1f, 1f);
-                samples[i] = mixed;
-                outputPeak = Math.Max(outputPeak, Math.Abs(mixed));
+                samples[i] = Limit(samples[i] * master);
+                outputPeak = Math.Max(outputPeak, Math.Abs(samples[i]));
             }
-
             Volatile.Write(ref _voiceLevel, voicePeak);
             Volatile.Write(ref _musicLevel, musicPeak);
             Volatile.Write(ref _outputLevel, outputPeak);
-            destination[sampleBytes..].Clear();
-            return destination.Length;
+            return sampleBytes;
         }
-
-        private static float ClampGain(float gain) => Math.Clamp(gain, 0f, 2f);
     }
 
-    private sealed class FloatAudioBuffer(int capacitySamples)
+    private sealed class FloatBuffer(int capacity)
     {
+        private readonly float[] _buffer = new float[capacity];
         private readonly object _gate = new();
-        private readonly float[] _samples = new float[capacitySamples];
-        private int _readIndex;
-        private int _sampleCount;
+        private int _head, _count;
 
         public void Write(ReadOnlySpan<float> source)
         {
-            int count = source.Length - source.Length % Channels;
-            if (count == 0) return;
-            ReadOnlySpan<float> alignedSource = source[..count];
             lock (_gate)
             {
-                if (count >= _samples.Length)
+                foreach (var sample in source)
                 {
-                    alignedSource = alignedSource[^_samples.Length..];
-                    count = _samples.Length;
-                    _readIndex = 0;
-                    _sampleCount = 0;
+                    _buffer[(_head + _count) % _buffer.Length] = sample;
+                    if (_count < _buffer.Length) _count++;
+                    else _head = (_head + 1) % _buffer.Length; // drop oldest on overflow
                 }
-
-                int overflow = Math.Max(0, _sampleCount + count - _samples.Length);
-                overflow += overflow % Channels;
-                _readIndex = (_readIndex + overflow) % _samples.Length;
-                _sampleCount -= overflow;
-
-                int writeIndex = (_readIndex + _sampleCount) % _samples.Length;
-                int firstPart = Math.Min(count, _samples.Length - writeIndex);
-                alignedSource[..firstPart].CopyTo(_samples.AsSpan(writeIndex, firstPart));
-                int remaining = count - firstPart;
-                if (remaining > 0)
-                {
-                    alignedSource[firstPart..].CopyTo(_samples.AsSpan(0, remaining));
-                }
-
-                _sampleCount += count;
             }
         }
 
         public float MixInto(Span<float> destination, float gain)
         {
-            float peak = 0;
+            var peak = 0f;
             lock (_gate)
             {
-                int count = Math.Min(destination.Length - destination.Length % Channels, _sampleCount);
-                for (int i = 0; i < count; i++)
+                var n = Math.Min(destination.Length, _count);
+                for (var i = 0; i < n; i++)
                 {
-                    float sample = _samples[_readIndex];
-                    float amplified = sample * gain;
-                    destination[i] += amplified;
-                    peak = Math.Max(peak, Math.Abs(amplified));
-                    _readIndex = (_readIndex + 1) % _samples.Length;
+                    var sample = _buffer[_head];
+                    _head = (_head + 1) % _buffer.Length;
+                    destination[i] += sample * gain;
+                    peak = Math.Max(peak, Math.Abs(sample));
                 }
-
-                _sampleCount -= count;
+                _count -= n;
             }
-
             return peak;
         }
 
-        public void Clear()
+        public float Drain(int count)
         {
             lock (_gate)
             {
-                _readIndex = 0;
-                _sampleCount = 0;
+                var n = Math.Min(count, _count);
+                var peak = 0f;
+                for (var i = 0; i < n; i++)
+                {
+                    peak = Math.Max(peak, Math.Abs(_buffer[_head]));
+                    _head = (_head + 1) % _buffer.Length;
+                }
+                _count -= n;
+                return peak;
             }
         }
     }
