@@ -21,7 +21,7 @@
             <StackPanel>
                 <TextBlock Text="X-TREME PLAY'S" Foreground="{DynamicResource AccentPurpleBrush}" FontWeight="Bold" FontSize="11" />
                 <TextBlock Text="Plugins" Foreground="{DynamicResource MainTextBrush}" FontWeight="SemiBold" FontSize="28" Margin="0,3,0,0" />
-                <TextBlock Text="Choose add-ons from the X-TREME GitHub catalog. Nothing installs until you choose it." Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,4,0,0" />
+                <TextBlock Text="Live catalog from GitHub (main branch). Nothing installs until you choose it; installed plugins update automatically." Foreground="{DynamicResource MutedTextBrush}" FontSize="12" Margin="0,4,0,0" />
             </StackPanel>
             <Button Grid.Column="1" Content="Close" Click="Close_Click" VerticalAlignment="Top" HorizontalAlignment="Right" />
         </Grid>
@@ -34,6 +34,7 @@
                     <Button Tag="Extensions" Content="🧩  Extensions" Click="Category_Click" Margin="0,0,7,0" />
                     <Button Tag="Ad blockers" Content="🛡  Ad blockers" Click="Category_Click" Margin="0,0,7,0" />
                     <Button Tag="Music" Content="♫  Music" Click="Category_Click" Margin="0,0,7,0" />
+                    <Button Tag="SFX" Content="♪  SFX" Click="Category_Click" Margin="0,0,7,0" />
                     <Button Tag="Tools" Content="⚙  Tools" Click="Category_Click" />
                 </StackPanel>
             </ScrollViewer>

@@ -3,6 +3,11 @@ namespace XtremePlays.App.Models;
 public sealed class AppPreferences
 {
     public bool DarkTheme { get; set; } = true;
+    public string ThemePaletteId { get; set; } = "neon-violet";
+    public double GlowIntensity { get; set; } = 0.65;
+    public bool AnimationsEnabled { get; set; } = true;
+    public bool MiniPlayerEnabled { get; set; } = true;
+    public double SfxVolumePercent { get; set; } = 100;
     public bool AlwaysOnTop { get; set; }
     public double WindowWidth { get; set; } = 1180;
     public double WindowHeight { get; set; } = 760;

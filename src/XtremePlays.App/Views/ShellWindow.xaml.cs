@@ -16,6 +16,8 @@ using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 using Velopack;
 using XtremePlays.App.Models;
+using XtremePlays.App.Themes;
+using System.Windows.Media.Imaging;
 using XtremePlays.App.Services;
 using XtremePlays.App.Views;
 
@@ -37,6 +39,10 @@ public partial class ShellWindow : Window
     private readonly UpdateService _updateService = new();
     private readonly AudioMixingRouter _audioMixingRouter = new();
     private readonly AdBlockService _adBlockService = new();
+    private readonly SfxService _sfxService = new();
+    private readonly DownloadService _downloadService = new();
+    private readonly LocalMonitorPlayer _localMonitor = new();
+    private MiniPlayerWindow? _miniPlayer;
     private readonly DispatcherTimer _audioMeterTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly ObservableCollection<Bookmark> _bookmarks = [];
     private readonly ObservableCollection<BrowserExtensionItem> _browserExtensions = [];
@@ -77,6 +83,15 @@ public partial class ShellWindow : Window
         _audioMeterTimer.Tick += AudioMeterTimer_Tick;
         DownloadProgressHub.Changed += TransferProgressChanged;
         PreviewKeyDown += ShellWindow_PreviewKeyDown;
+        StateChanged += ShellWindow_StateChanged;
+        _audioMixingRouter.ExtraSampleSource = ReadExtraSamples;
+        _localMonitor.SampleSource = ReadExtraSamples;
+        _sfxService.LibraryChanged += (_, _) => Dispatcher.Invoke(RefreshSfxList);
+        _downloadService.LibraryChanged += (_, _) => Dispatcher.Invoke(RefreshDownloadsList);
+        _downloadService.DownloadProgress += (_, args) => Dispatcher.Invoke(() =>
+            DownloadsStatusText.Text = args.IsConverting ? "Converting to audio…" :
+                args.Percent >= 0 ? $"Downloading… {args.Percent:0}%" : "Downloading…");
+        PaletteSelector.ItemsSource = ThemeManager.Palettes;
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
@@ -112,8 +127,18 @@ public partial class ShellWindow : Window
         DataLocationText.Text = AppPaths.IsPortable
             ? $"Portable data folder: {AppPaths.DataDirectory}"
             : $"Private local data folder: {AppPaths.DataDirectory}";
+        AnimationsCheckBox.IsChecked = _preferences.AnimationsEnabled;
+        MiniPlayerCheckBox.IsChecked = _preferences.MiniPlayerEnabled;
+        GlowSlider.Value = Math.Clamp(_preferences.GlowIntensity, 0, 1) * 100;
+        SfxVolumeSlider.Value = Math.Clamp(_preferences.SfxVolumePercent, 0, 200);
+        _sfxService.Volume = (float)(_preferences.SfxVolumePercent / 100.0);
+        PaletteSelector.SelectedItem = ThemeManager.Palettes.FirstOrDefault(item => item.Id == _preferences.ThemePaletteId)
+            ?? ThemeManager.Palettes[0];
         _settingsLoaded = true;
         ApplyTheme(_preferences.DarkTheme);
+        RefreshSfxList();
+        RefreshDownloadsList();
+        _ = SyncDeveloperAvatarAsync();
         UpdateQuickAudioDeviceButton();
         InitializeMuteHotkeys();
         UpdateMuteButtons();
@@ -125,6 +150,34 @@ public partial class ShellWindow : Window
         await MigrateLegacyMusicDataAsync();
         await InitializeBrowserAsync();
         StartUpdateCheckOnLaunch();
+        _ = AutoUpdatePluginsAsync();
+    }
+
+
+    private async Task AutoUpdatePluginsAsync()
+    {
+        // Velopack-style plugin updates: check the live GitHub catalog in the
+        // background and update installed SFX packs, tools and the native
+        // engine. Browser extensions keep their permission review in Plugins.
+        try
+        {
+            var catalog = await PluginCatalogService.LoadAsync();
+            var installed = PluginPackageInstaller.GetInstalledPlugins();
+            foreach (var entry in catalog.Plugins)
+            {
+                if (entry.PendingAsset || entry.Type == "browser-extension") continue;
+                if (!installed.TryGetValue(entry.Id, out var record)) continue;
+                if (string.Equals(record.Version, entry.Version, StringComparison.Ordinal)) continue;
+                var profile = _browserAvailable && _extensionSupportAvailable ? Browser.CoreWebView2.Profile : null;
+                await PluginPackageInstaller.InstallAsync(entry, profile, null, null, null);
+                SetStatus($"{entry.Name} updated to {entry.Version}.");
+                if (entry.Type == "native-adblock" && _preferences.AdBlockingEnabled)
+                    await EnableAdBlockingAsync(savePreference: false);
+                if (entry.Type == "sfx-pack") { _sfxService.Refresh(); RefreshSfxList(); }
+                if (entry.Type == "tool") RefreshDownloadsList();
+            }
+        }
+        catch { /* Plugin auto-update is best-effort; the old version keeps working. */ }
     }
 
     private void StartUpdateCheckOnLaunch() => _ = CheckAndInstallAvailableUpdateAsync();
@@ -449,6 +502,9 @@ public partial class ShellWindow : Window
             case "YouTube Music": NavigateToService("YouTube Music", "https://music.youtube.com/"); break;
             case "Spotify": NavigateToService("Spotify", "https://open.spotify.com/"); break;
             case "Bookmarks": ShowPanel(BookmarksPanel); SetStatus("Bookmarks"); break;
+            case "SFX": _sfxService.Refresh(); RefreshSfxList(); ShowPanel(SfxPanel); SetStatus("SFX"); break;
+            case "Downloads": RefreshDownloadsList(); ShowPanel(DownloadsPanel); SetStatus("Downloads"); break;
+            case "Appearance": ShowPanel(AppearancePanel); SetStatus("Appearance"); break;
             case "Plugins": ShowPluginStore(); break;
             case "Audio Sharing":
                 ShowPanel(AudioPanel);
@@ -628,6 +684,9 @@ public partial class ShellWindow : Window
         SettingsPanel.Visibility = Visibility.Collapsed;
         AboutPanel.Visibility = Visibility.Collapsed;
         ExtensionsPanel.Visibility = Visibility.Collapsed;
+        AppearancePanel.Visibility = Visibility.Collapsed;
+        SfxPanel.Visibility = Visibility.Collapsed;
+        DownloadsPanel.Visibility = Visibility.Collapsed;
         panel.Visibility = Visibility.Visible;
     }
 
@@ -638,7 +697,7 @@ public partial class ShellWindow : Window
         SetStatus("Browser extensions");
     }
 
-    private void ShowPluginStore()
+    private void ShowPluginStore(string? initialCategory = null)
     {
         if (_pluginStoreWindow is { IsVisible: true })
         {
@@ -657,7 +716,8 @@ public partial class ShellWindow : Window
                 UpdateAdBlockStatusText();
                 await SavePreferencesSafelyAsync();
             },
-            () => _ = RefreshBrowserExtensionsAsync())
+            () => { _sfxService.Refresh(); RefreshSfxList(); RefreshDownloadsList(); _ = RefreshBrowserExtensionsAsync(); },
+            initialCategory)
         {
             Owner = this
         };
@@ -1972,21 +2032,24 @@ public partial class ShellWindow : Window
 
     private void ApplyTheme(bool dark)
     {
-        SetBrush("AppBackgroundBrush", dark ? "#0B0B0F" : "#F5F3FA");
-        SetBrush("SurfaceBrush", dark ? "#111216" : "#FFFFFF");
-        SetBrush("AccentBlueBrush", dark ? "#06B6D4" : "#0891B2");
-        SetBrush("AccentCyanBrush", dark ? "#06B6D4" : "#0891B2");
-        SetBrush("AccentGreenBrush", dark ? "#34D399" : "#059669");
-        SetBrush("PaleMintBrush", dark ? "#251A37" : "#F0EAFE");
+        ThemeManager.Apply(_preferences.ThemePaletteId, dark, _preferences.GlowIntensity, _preferences.AnimationsEnabled);
+        // Legacy brush keys still used across the existing XAML follow the palette.
+        var palette = ThemeManager.Palettes.FirstOrDefault(item => item.Id == _preferences.ThemePaletteId)
+            ?? ThemeManager.Palettes[0];
+        SetBrush("AccentPurpleBrush", palette.Primary);
+        SetBrush("AccentCyanBrush", palette.Secondary);
+        SetBrush("AccentBlueBrush", palette.Secondary);
+        SetBrush("AccentGreenBrush", palette.Tertiary);
+        SetBrush("SurfaceBrush", dark ? "#14101F" : "#FFFFFF");
+        SetBrush("SecondarySurfaceBrush", dark ? "#1D1830" : "#F4F2F8");
         SetBrush("MainTextBrush", dark ? "#F5F5F7" : "#17151D");
-        SetBrush("MutedTextBrush", dark ? "#A1A1AA" : "#6B6875");
-        SetBrush("SecondarySurfaceBrush", dark ? "#1A1B23" : "#F4F2F8");
         SetBrush("SecondaryTextBrush", dark ? "#D4D4D8" : "#494651");
+        SetBrush("MutedTextBrush", dark ? "#A1A1AA" : "#6B6875");
+        SetBrush("SubtleBorderBrush", dark ? "#2E2A44" : "#E1DEE8");
         SetBrush("NavigationActiveBrush", dark ? "#322248" : "#E9DEFF");
-        SetBrush("SubtleBlueBrush", dark ? "#171B27" : "#ECF7FA");
-        SetBrush("SubtleBorderBrush", dark ? "#2A2D36" : "#E1DEE8");
-        SetBrush("AccentPurpleBrush", dark ? "#8B5CF6" : "#7C3AED");
         SetBrush("PurpleTintBrush", dark ? "#251A37" : "#F1EAFE");
+        SetBrush("PaleMintBrush", dark ? "#251A37" : "#F0EAFE");
+        SetBrush("SubtleBlueBrush", dark ? "#171B27" : "#ECF7FA");
         SetBrush("AccentDangerBrush", dark ? "#EF4444" : "#DC2626");
         SetBrush("AccentWarningBrush", dark ? "#F59E0B" : "#D97706");
     }
@@ -2032,7 +2095,11 @@ public partial class ShellWindow : Window
         _preferences = new AppPreferences();
         _bookmarks.Clear();
         foreach (var bookmark in _preferences.Bookmarks) _bookmarks.Add(bookmark);
-        DarkThemeCheckBox.IsChecked = false;
+        DarkThemeCheckBox.IsChecked = _preferences.DarkTheme;
+        AnimationsCheckBox.IsChecked = _preferences.AnimationsEnabled;
+        MiniPlayerCheckBox.IsChecked = _preferences.MiniPlayerEnabled;
+        GlowSlider.Value = _preferences.GlowIntensity * 100;
+        PaletteSelector.SelectedItem = ThemeManager.Palettes.FirstOrDefault(item => item.Id == _preferences.ThemePaletteId) ?? ThemeManager.Palettes[0];
         AlwaysOnTopCheckBox.IsChecked = false;
         AdBlockingCheckBox.IsChecked = false;
         DisableAdBlocking();
@@ -2044,7 +2111,7 @@ public partial class ShellWindow : Window
         UpdateHotkeyButtons();
         RegisterMuteHotkeys();
         Topmost = false;
-        ApplyTheme(false);
+        ApplyTheme(_preferences.DarkTheme);
         if (!_compactMode)
         {
             Width = _preferences.WindowWidth;
@@ -2124,6 +2191,244 @@ public partial class ShellWindow : Window
         }
     }
 
+
+    private int ReadExtraSamples(float[] buffer)
+    {
+        var read = _sfxService.ReadSamples(buffer, 0, buffer.Length);
+        var downloadBuffer = new float[buffer.Length];
+        var downloadRead = _downloadService.ReadSamples(downloadBuffer, 0, downloadBuffer.Length);
+        var total = Math.Max(read, downloadRead);
+        for (var i = 0; i < downloadRead; i++)
+            buffer[i] = Math.Clamp(buffer[i] + downloadBuffer[i], -1f, 1f);
+        // Local speakers only when the bridge is not already carrying the mix.
+        if (!_audioMixingRouter.IsRunning && (_sfxService.HasActiveSounds || _downloadService.HasActiveSounds))
+            Dispatcher.BeginInvoke(() => { if (!_localMonitor.IsPlaying) _localMonitor.Start(); });
+        return total;
+    }
+
+    private void PaletteSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_settingsLoaded || PaletteSelector.SelectedItem is not ThemePalette palette) return;
+        _preferences.ThemePaletteId = palette.Id;
+        ApplyTheme(_preferences.DarkTheme);
+        _ = SavePreferencesSafelyAsync();
+    }
+
+    private void AppearanceChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_settingsLoaded || _isFinishingClose) return;
+        _preferences.AnimationsEnabled = AnimationsCheckBox.IsChecked == true;
+        _preferences.MiniPlayerEnabled = MiniPlayerCheckBox.IsChecked == true;
+        if (!_preferences.MiniPlayerEnabled) _miniPlayer?.Hide();
+        ApplyTheme(_preferences.DarkTheme);
+        _ = SavePreferencesSafelyAsync();
+    }
+
+    private void GlowSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_settingsLoaded) return;
+        _preferences.GlowIntensity = Math.Clamp(GlowSlider.Value / 100.0, 0, 1);
+        ApplyTheme(_preferences.DarkTheme);
+        _ = SavePreferencesSafelyAsync();
+    }
+
+    private void ShellWindow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Responsive sidebar: full labels, then icon-only, then hidden.
+        if (e.NewSize.Width >= 1024)
+        {
+            NavigationColumn.Width = new GridLength(208);
+            SideNavigation.Visibility = Visibility.Visible;
+        }
+        else if (e.NewSize.Width >= 860)
+        {
+            NavigationColumn.Width = new GridLength(64);
+            SideNavigation.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NavigationColumn.Width = new GridLength(0);
+            SideNavigation.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ShellWindow_StateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized && _preferences.MiniPlayerEnabled && _settingsLoaded)
+        {
+            _miniPlayer ??= CreateMiniPlayer();
+            _miniPlayer.SetTrack(_downloadService.CurrentTrack?.Title ?? "X-TREME PLAY'S");
+            _miniPlayer.SetPlaying(_downloadService.IsPlaying);
+            _miniPlayer.SetAnimationEnabled(_preferences.AnimationsEnabled);
+            _miniPlayer.Show();
+        }
+        else if (WindowState != WindowState.Minimized)
+        {
+            _miniPlayer?.Hide();
+        }
+    }
+
+    private MiniPlayerWindow CreateMiniPlayer()
+    {
+        var mini = new MiniPlayerWindow();
+        mini.RestoreRequested += (_, _) =>
+        {
+            WindowState = WindowState.Normal;
+            Show();
+            Activate();
+        };
+        mini.PlayPauseClicked += (_, _) => _ = ToggleBrowserPlaybackAsync();
+        mini.NextClicked += (_, _) => _ = BrowserMediaCommandAsync("next");
+        mini.PrevClicked += (_, _) => _ = BrowserMediaCommandAsync("prev");
+        return mini;
+    }
+
+    private async Task ToggleBrowserPlaybackAsync()
+    {
+        if (_downloadService.CurrentTrack is not null)
+        {
+            _downloadService.TogglePlayPause();
+            _miniPlayer?.SetPlaying(_downloadService.IsPlaying);
+            return;
+        }
+        await BrowserMediaCommandAsync("toggle");
+    }
+
+    private async Task BrowserMediaCommandAsync(string command)
+    {
+        if (!_browserAvailable || Browser.CoreWebView2 is null) return;
+        var script = command switch
+        {
+            "next" => "document.querySelector('.ytp-next-button')?.click();",
+            "prev" => "document.querySelector('.ytp-prev-button')?.click();",
+            _ => "(()=>{const v=document.querySelector('video,audio');if(v){v.paused?v.play():v.pause();}})();"
+        };
+        try { await Browser.CoreWebView2.ExecuteScriptAsync(script); } catch { }
+    }
+
+    private async Task SyncDeveloperAvatarAsync()
+    {
+        // Profile photo stays in sync with aburayhan.pro.bd; bundled avatar is the offline fallback.
+        try
+        {
+            var cachePath = Path.Combine(AppPaths.DataDirectory, "developer-avatar-cache.jpg");
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var bytes = await client.GetByteArrayAsync("https://aburayhan.pro.bd/profile.jpg");
+            if (bytes.Length is > 1024 and < 5 * 1024 * 1024)
+            {
+                Directory.CreateDirectory(AppPaths.DataDirectory);
+                await File.WriteAllBytesAsync(cachePath, bytes);
+            }
+            if (File.Exists(cachePath))
+            {
+                var image = new BitmapImage();
+                image.BeginInit();
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.UriSource = new Uri(cachePath);
+                image.EndInit();
+                DeveloperAvatarBrush.ImageSource = image;
+                DeveloperAvatarBrush.Viewbox = new Rect(0, 0, 1, 1);
+            }
+        }
+        catch { /* Offline: bundled DeveloperAvatar.jpg stays. */ }
+    }
+
+    private void RefreshSfxList()
+    {
+        SfxList.ItemsSource = null;
+        SfxList.ItemsSource = _sfxService.Sounds;
+        SfxStatusText.Text = _sfxService.Sounds.Count == 0
+            ? "No SFX yet. Add your own files or download a pack from Plugins."
+            : $"{_sfxService.Sounds.Count} sound(s). Play mixes through the bridge and your speakers.";
+    }
+
+    private void AddSfx_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Add New SFX",
+            Filter = "Audio files|*.mp3;*.wav;*.m4a;*.ogg|All files|*.*",
+            Multiselect = true
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        var added = 0;
+        foreach (var file in dialog.FileNames)
+            if (_sfxService.Import(file) is not null) added++;
+        RefreshSfxList();
+        SetStatus(added > 0 ? $"Added {added} SFX file(s)." : "No SFX file could be added.", isError: added == 0);
+    }
+
+    private void DownloadSfxFromPlugins_Click(object sender, RoutedEventArgs e) => ShowPluginStore("SFX");
+
+    private void PlaySfx_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: SfxSound sound })
+        {
+            _sfxService.Play(sound.Id);
+            if (!_audioMixingRouter.IsRunning && !_localMonitor.IsPlaying) _localMonitor.Start();
+        }
+    }
+
+    private void StopAllSfx_Click(object sender, RoutedEventArgs e) => _sfxService.StopAll();
+
+    private void SfxVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_settingsLoaded) return;
+        _preferences.SfxVolumePercent = Math.Clamp(SfxVolumeSlider.Value, 0, 200);
+        _sfxService.Volume = (float)(_preferences.SfxVolumePercent / 100.0);
+        _ = SavePreferencesSafelyAsync();
+    }
+
+    private void RefreshDownloadsList()
+    {
+        _downloadService.RefreshLibrary();
+        DownloadsList.ItemsSource = null;
+        DownloadsList.ItemsSource = _downloadService.Tracks;
+        var installed = _downloadService.IsToolInstalled;
+        DownloadsPluginPrompt.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        DownloadsToolsRow.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        DownloadsStatusText.Text = installed
+            ? $"{_downloadService.Tracks.Count} downloaded track(s), playable offline."
+            : "Downloads plugin is not installed yet.";
+    }
+
+    private void GetDownloadsPlugin_Click(object sender, RoutedEventArgs e) => ShowPluginStore("Tools");
+
+    private async void DownloadMusic_Click(object sender, RoutedEventArgs e)
+    {
+        var url = DownloadUrlBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(url)) { SetStatus("Paste a music link first.", isError: true); return; }
+        try
+        {
+            DownloadsStatusText.Text = "Downloading…";
+            var track = await _downloadService.DownloadAsync(url);
+            RefreshDownloadsList();
+            SetStatus(track is not null ? $"Downloaded {track.Title}" : "Download finished.");
+        }
+        catch (Exception exception)
+        {
+            DownloadsStatusText.Text = exception.Message;
+            SetStatus($"Download failed: {exception.Message}", isError: true);
+        }
+    }
+
+    private void PlayDownload_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: DownloadedTrack track })
+        {
+            _downloadService.Play(track);
+            if (!_audioMixingRouter.IsRunning && !_localMonitor.IsPlaying) _localMonitor.Start();
+            DownloadsStatusText.Text = $"Playing {track.Title} (offline)";
+        }
+    }
+
+    private void DownloadsPlayPause_Click(object sender, RoutedEventArgs e)
+    {
+        _downloadService.TogglePlayPause();
+        if (_downloadService.IsPlaying && !_audioMixingRouter.IsRunning && !_localMonitor.IsPlaying)
+            _localMonitor.Start();
+    }
+
     private void OpenDeveloperLink_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string target } ||
@@ -2169,6 +2474,10 @@ public partial class ShellWindow : Window
         if (_isFinishingClose)
         {
             DisableAdBlocking();
+            _miniPlayer?.ForceClose();
+            _localMonitor.Dispose();
+            _sfxService.Dispose();
+            _downloadService.Dispose();
             _adBlockService.Dispose();
             UnregisterMuteHotkeys();
             DownloadProgressHub.Changed -= TransferProgressChanged;

@@ -28,19 +28,19 @@ Build the app payload and optional plugin packages, then create the Velopack ins
 ./packaging/build-adblock.ps1
 ./packaging/publish-velopack.ps1
 dotnet tool install --global vpk --version 1.2.161
-vpk pack --packId XtremePlays --packVersion 2.0.1 --runtime win-x64 --packDir .installer-staging/velopack-app --mainExe XtremePlays.exe --packTitle "X-TREME PLAY'S" --packAuthors "X-TREME CORPORATION" --icon src/XtremePlays.App/Assets/XtremePlays.ico --splashImage src/XtremePlays.App/Assets/BrandLogo.png --shortcuts StartMenuRoot,Desktop --noPortable --outputDir artifacts/velopack
+vpk pack --packId XtremePlays --packVersion 2.1.0 --runtime win-x64 --packDir .installer-staging/velopack-app --mainExe XtremePlays.exe --packTitle "X-TREME PLAY'S" --packAuthors "X-TREME CORPORATION" --icon src/XtremePlays.App/Assets/XtremePlays.ico --splashImage src/XtremePlays.App/Assets/BrandLogo.png --shortcuts StartMenuRoot,Desktop --noPortable --outputDir artifacts/velopack
 ./packaging/build-installer.ps1
 ```
 
-The integrated setup is written to `artifacts/XtremePlays-2.0.1-Full-Setup.exe`; optional packages are written to `artifacts/plugins`. `./packaging/publish.ps1` separately creates the portable ZIP; portable builds do not self-update and store data beside the executable.
+The integrated setup is written to `artifacts/XtremePlays-2.1.0-Full-Setup.exe`; optional packages are written to `artifacts/plugins`. `./packaging/publish.ps1` separately creates the portable ZIP; portable builds do not self-update and store data beside the executable.
 
 ## Publish an update with GitHub Actions
 
-The `Windows build` workflow builds app changes on pushes and pull requests to `main`. The `Build and publish Windows release` workflow runs only for a version tag such as `v2.0.1`. Before tagging a release:
+The `Windows build` workflow builds app changes on pushes and pull requests to `main`. The `Build and publish Windows release` workflow runs only for a version tag such as `v2.1.0`. Before tagging a release:
 
 1. Update the app and setup `<Version>` values to the same `x.y.z` version.
 2. Add a matching section at the top of `CHANGELOG.md`.
-3. Push the version tag, for example `git tag v2.0.1` followed by `git push origin v2.0.1`.
+3. Push the version tag, for example `git tag v2.1.0` followed by `git push origin v2.1.0`.
 
 GitHub Actions builds the app and optional plugin packages, creates Velopack full/delta packages, builds the integrated driver setup, uploads all release assets to a draft, and publishes only after the full setup and plugin packages are attached. No personal access token or signing secret is required; the workflow uses its repository-scoped `GITHUB_TOKEN`. The repository must be public for anonymous clients to receive updates.
 
@@ -97,3 +97,7 @@ No X-TREME account, telemetry, or background service is used. Browser cookies an
 ## License
 
 The X-TREME PLAY'S source code is MIT licensed; see [`LICENSE`](LICENSE). The bundled VB-CABLE archive is a separate VB-Audio product under its vendor's terms and is **not** relicensed under MIT. Microsoft WebView2 and NAudio retain their own package/runtime terms.
+
+## Third-party credits
+
+X-TREME PLAY'S uses open-source and third-party components (WebView2, NAudio, Velopack, VB-CABLE, Brave adblock engine, EasyList/EasyPrivacy, AdBlock, AdGuard, and optional plugins such as yt-dlp/FFmpeg). Full credits, source links, and licenses are in [NOTICE.md](NOTICE.md) and are kept up to date whenever a component is added or removed.

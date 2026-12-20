@@ -23,8 +23,10 @@ public partial class PluginStoreWindow : Window
     public PluginStoreWindow(
         CoreWebView2Profile? profile,
         Func<Task>? beforeNativePluginRemoval = null,
-        Action? onPluginStateChanged = null)
+        Action? onPluginStateChanged = null,
+        string? initialCategory = null)
     {
+        if (!string.IsNullOrWhiteSpace(initialCategory)) _selectedCategory = initialCategory;
         InitializeComponent();
         _profile = profile;
         _beforeNativePluginRemoval = beforeNativePluginRemoval;
@@ -45,7 +47,7 @@ public partial class PluginStoreWindow : Window
         {
             _catalog = await PluginCatalogService.LoadAsync();
             await RebuildCardsAsync();
-            PluginStatusText.Text = $"{_catalog.Plugins.Count} plugins are listed in the X-TREME catalog. Packages are downloaded only when you install them.";
+            PluginStatusText.Text = $"Catalog {PluginCatalogService.LastLoadSource} · updated {_catalog.UpdatedAt} · {_catalog.Plugins.Count} plugins. Packages download only when you install them.";
         }
         catch (Exception exception)
         {
@@ -279,8 +281,8 @@ public sealed class PluginCardViewModel : INotifyPropertyChanged
     public string Icon => Entry.Type == "browser-extension" ? "🧩" : Entry.Category == PluginCatalogService.CategoryAdBlockers ? "🛡" : "✦";
     public string CategoryLabel => Entry.Category;
     public string VersionLabel => $"Version {Entry.Version}";
-    public string PrimaryActionText => Busy ? "Working…" : IsInstalled && !IsUpdateAvailable ? "Remove" : IsUpdateAvailable ? "Update" : "Install";
-    public bool CanPrimaryAction => !Busy;
+    public string PrimaryActionText => Busy ? "Working…" : Entry.PendingAsset && !IsInstalled ? "Coming soon" : IsInstalled && !IsUpdateAvailable ? "Remove" : IsUpdateAvailable ? "Update" : "Install";
+    public bool CanPrimaryAction => !Busy && !(Entry.PendingAsset && !IsInstalled);
     public string ToggleActionText => _extension?.IsEnabled == true ? "Disable" : "Enable";
     public Visibility ToggleVisibility => IsInstalled && Entry.Type == "browser-extension" && _extension is not null ? Visibility.Visible : Visibility.Collapsed;
     public bool IsPinned => !string.IsNullOrWhiteSpace(Entry.ExtensionId) && BrowserExtensionPreferences.IsPinned(Entry.ExtensionId);
