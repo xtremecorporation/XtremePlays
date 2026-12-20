@@ -16,7 +16,7 @@ public sealed class MusicApiService
     private string? _audiusHost;
 
     static MusicApiService() =>
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.2 (+https://xtcorp.pro.bd)");
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.3 (+https://xtcorp.pro.bd)");
 
     public async Task<List<CatalogTrack>> SearchAsync(string serviceId, string query, string? jamendoClientId, CancellationToken ct = default)
     {

@@ -34,6 +34,8 @@ public sealed class AudioMixingRouter : IDisposable
     private readonly List<WasapiPlayer> _players = [];
     private MMDeviceEnumerator? _enumerator;
     private WasapiRecorder? _browserRecorder;
+    private Timer? _localPullTimer;
+    private FloatBuffer[] _musicTargets = [];
     private ISampleSource[] _localSources = [];
     private readonly float[] _localScratch = new float[SampleRate * Channels / 10];
 
@@ -63,7 +65,30 @@ public sealed class AudioMixingRouter : IDisposable
             _enumerator = new MMDeviceEnumerator();
 
             var micDevices = mics.Select(id => GetDevice(id, DataFlow.Capture)).ToList();
+            // Feedback guard: a virtual-cable capture device (CABLE Output)
+            // as "microphone" feeds the cable mix straight back into itself
+            // — endless voice repeat. Never allow it.
+            foreach (var mic in micDevices)
+                if (AudioEndpointDiscovery.IsVirtualCableName(mic.FriendlyName))
+                    throw new InvalidOperationException(
+                        $"'{mic.FriendlyName}' is a virtual cable, not a microphone. " +
+                        "Choose your real microphone in Audio Studio.");
             var outputDevices = outputs.Select(id => GetDevice(id, DataFlow.Render)).ToList();
+            // Call output must be the virtual cable: sending the mix to real
+            // speakers makes the user hear their own voice and the mic
+            // re-captures it (echo loop).
+            if (!AudioEndpointDiscovery.IsVirtualCableName(outputDevices[0].FriendlyName))
+                throw new InvalidOperationException(
+                    "Call output must be the virtual cable (CABLE Input), not speakers/headphones. " +
+                    "Choose CABLE Input as call output; use Monitor to hear the music yourself.");
+            // Monitors: never a virtual cable, never the call output itself.
+            for (var i = outputDevices.Count - 1; i >= 1; i--)
+            {
+                if (!AudioEndpointDiscovery.IsVirtualCableName(outputDevices[i].FriendlyName)) continue;
+                CrashLog.Step($"Sharing monitor '{outputDevices[i].FriendlyName}' skipped: virtual cable");
+                outputDevices[i].Dispose();
+                outputDevices.RemoveAt(i);
+            }
             _devices.AddRange(micDevices);
             _devices.AddRange(outputDevices);
 
@@ -93,18 +118,27 @@ public sealed class AudioMixingRouter : IDisposable
                 _micRecorders.Add(recorder);
             }
 
-            _browserRecorder = await new WasapiRecorderBuilder()
-                .WithFormat(MixFormat).WithBufferLength(50)
-                .WithProcessLoopback(browserProcessId, ProcessLoopbackMode.IncludeTargetProcessTree)
-                .BuildAsync();
-            var musicTargets = _musicBuffers.ToArray();
-            _browserRecorder.DataAvailable += (buffer, _, _, _) =>
+            // Browser music capture: ONLY the WebView2 browser process tree.
+            // Never our own process — including it captures our monitor and
+            // cable render streams and re-mixes them (voice/SFX echo loop).
+            // No browser open yet = no browser capture; SFX/Downloads still
+            // flow through the dedicated local pull timer below.
+            _musicTargets = _musicBuffers.ToArray();
+            if (browserProcessId != 0 && browserProcessId != (uint)Environment.ProcessId)
             {
-                var samples = MemoryMarshal.Cast<byte, float>(buffer);
-                foreach (var target in musicTargets) target.Write(samples);
-                PullLocalSources(samples.Length, musicTargets);
-            };
-            _browserRecorder.RecordingStopped += (_, e) => ReportFault("Browser audio", e.Exception);
+                _browserRecorder = await new WasapiRecorderBuilder()
+                    .WithFormat(MixFormat).WithBufferLength(50)
+                    .WithProcessLoopback(browserProcessId, ProcessLoopbackMode.IncludeTargetProcessTree)
+                    .BuildAsync();
+                var musicTargets = _musicTargets;
+                _browserRecorder.DataAvailable += (buffer, _, _, _) =>
+                {
+                    var samples = MemoryMarshal.Cast<byte, float>(buffer);
+                    foreach (var target in musicTargets) target.Write(samples);
+                };
+                _browserRecorder.RecordingStopped += (_, e) => ReportFault("Browser audio", e.Exception);
+            }
+            else CrashLog.Step("Sharing: no browser process yet, browser capture skipped");
 
             for (var i = 0; i < outputDevices.Count; i++)
             {
@@ -121,7 +155,14 @@ public sealed class AudioMixingRouter : IDisposable
 
             foreach (var player in _players) player.Play();
             foreach (var recorder in _micRecorders) recorder.StartRecording();
-            _browserRecorder.StartRecording();
+            _browserRecorder?.StartRecording();
+            // SFX/Downloads pulled on a steady 10 ms clock, NOT from browser
+            // packets: WASAPI loopback delivers nothing while the browser is
+            // silent and bursts otherwise, which made SFX glitch/stutter.
+            _localPullTimer = new Timer(_ =>
+            {
+                try { PullLocalSources(SampleRate * Channels / 100, _musicTargets); } catch { }
+            }, null, 0, 10);
             IsRunning = true;
             CrashLog.Step("Audio sharing started");
         }
@@ -183,6 +224,8 @@ public sealed class AudioMixingRouter : IDisposable
     {
         var wasRunning = IsRunning;
         IsRunning = false;
+        try { _localPullTimer?.Dispose(); } catch { }
+        _localPullTimer = null;
         foreach (var r in _micRecorders) try { r.StopRecording(); } catch { }
         try { _browserRecorder?.StopRecording(); } catch { }
         foreach (var p in _players) try { p.Stop(); } catch { }
@@ -192,7 +235,7 @@ public sealed class AudioMixingRouter : IDisposable
         foreach (var d in _devices) TryDispose(d);
         TryDispose(_enumerator);
         _micRecorders.Clear(); _browserRecorder = null; _players.Clear();
-        _devices.Clear(); _enumerator = null; _mixers.Clear();
+        _devices.Clear(); _enumerator = null; _mixers.Clear(); _musicTargets = [];
         _voiceBuffers.Clear(); _musicBuffers.Clear(); _localSources = [];
         if (wasRunning) CrashLog.Step("Audio sharing stopped");
     }
@@ -286,17 +329,36 @@ public sealed class AudioMixingRouter : IDisposable
         private readonly float[] _buffer = new float[capacity];
         private readonly object _gate = new();
         private int _head, _count;
+        // Drift control: capture and render clocks differ slightly, so the
+        // fill slowly grows or shrinks. Trim back toward ~200 ms instead of
+        // letting it hit the 1 s wall and drop a huge chunk (audible glitch).
+        private const int MaxFill = SampleRate * Channels * 2 / 5;   // 400 ms
+        private const int TargetFill = SampleRate * Channels / 5;    // 200 ms
 
         public void Write(ReadOnlySpan<float> source)
         {
             lock (_gate)
             {
-                foreach (var sample in source)
+                if (_count > MaxFill)
                 {
-                    _buffer[(_head + _count) % _buffer.Length] = sample;
-                    if (_count < _buffer.Length) _count++;
-                    else _head = (_head + 1) % _buffer.Length; // drop oldest on overflow
+                    var drop = _count - TargetFill;
+                    _head = (_head + drop) % _buffer.Length;
+                    _count -= drop;
                 }
+                if (source.Length >= _buffer.Length)
+                    source = source[^_buffer.Length..];
+                var overflow = _count + source.Length - _buffer.Length;
+                if (overflow > 0)
+                {
+                    _head = (_head + overflow) % _buffer.Length;
+                    _count -= overflow;
+                }
+                var tail = (_head + _count) % _buffer.Length;
+                var first = Math.Min(source.Length, _buffer.Length - tail);
+                source[..first].CopyTo(_buffer.AsSpan(tail));
+                if (first < source.Length)
+                    source[first..].CopyTo(_buffer.AsSpan(0));
+                _count += source.Length;
             }
         }
 

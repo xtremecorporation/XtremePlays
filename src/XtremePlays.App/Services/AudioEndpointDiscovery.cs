@@ -35,15 +35,13 @@ public static class AudioEndpointDiscovery
         try
         {
             using var enumerator = new MMDeviceEnumerator();
-            MMDevice? fallback = null;
             try
             {
                 var def = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
                 if (!IsVirtualCableName(def.FriendlyName) &&
                     !string.Equals(def.ID, excludeId, StringComparison.OrdinalIgnoreCase))
                     return def;
-                if (!string.Equals(def.ID, excludeId, StringComparison.OrdinalIgnoreCase))
-                    fallback = def; else def.Dispose();
+                def.Dispose();
             }
             catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
             using var endpoints = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
@@ -51,13 +49,12 @@ public static class AudioEndpointDiscovery
             {
                 if (!IsVirtualCableName(endpoint.FriendlyName) &&
                     !string.Equals(endpoint.ID, excludeId, StringComparison.OrdinalIgnoreCase))
-                {
-                    fallback?.Dispose();
                     return endpoint;
-                }
                 endpoint.Dispose();
             }
-            return fallback;
+            // Never fall back to a virtual cable: monitoring into a cable is
+            // inaudible at best and a feedback path at worst.
+            return null;
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException) { return null; }
     }

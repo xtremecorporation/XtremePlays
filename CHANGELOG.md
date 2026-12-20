@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0.3
+
+- Audio sharing feedback fix: your voice no longer repeats or echoes back
+  to you. The microphone list no longer offers virtual-cable capture
+  devices (CABLE Output), the call output must be the virtual cable
+  (CABLE Input) instead of speakers, monitors never point at a cable, and
+  browser-music capture never includes the app's own output.
+- SFX during sharing plays clean: the soundboard is now pulled on a steady
+  clock instead of browser-audio packets, with drift control so clips do
+  not glitch or stutter while sharing is live.
+
 ## 3.0.2
 
 - One SFX at a time: playing a sound now stops the previous SFX

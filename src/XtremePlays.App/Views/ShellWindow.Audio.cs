@@ -39,17 +39,26 @@ public partial class ShellWindow
             return;
         }
 
-        var microphones = _endpoints.Where(e => e.Direction == "Capture").ToList();
+        // Virtual-cable capture (CABLE Output) is NOT a microphone: picking
+        // it feeds the mix back into itself (endless voice repeat).
+        var microphones = _endpoints.Where(e => e.Direction == "Capture" && !e.IsVirtualCable).ToList();
         var outputs = _endpoints.Where(e => e.Direction == "Render").ToList();
         var cable = outputs.FirstOrDefault(e => e.IsVirtualCable);
         if (_prefs.SelectedAudioOutputId is null && cable is not null)
             _prefs.SelectedAudioOutputId = cable.Id;
+        // Sanitize a saved selection that is a virtual cable or gone.
+        _prefs.SelectedMicrophoneIds = _prefs.SelectedMicrophoneIds
+            .Where(id => microphones.Any(m => m.Id == id)).ToList();
         if (_prefs.SelectedMicrophoneIds.Count == 0 && microphones.Count > 0)
         {
             var defaultMic = AudioEndpointDiscovery.GetDefaultEndpointId(DataFlow.Capture, Role.Communications);
             _prefs.SelectedMicrophoneIds.Add(
                 microphones.FirstOrDefault(m => m.Id == defaultMic)?.Id ?? microphones[0].Id);
         }
+        // Call output must be a virtual cable; sanitize a saved speaker pick.
+        if (_prefs.SelectedAudioOutputId is not null &&
+            outputs.FirstOrDefault(o => o.Id == _prefs.SelectedAudioOutputId) is { IsVirtualCable: false })
+            _prefs.SelectedAudioOutputId = cable?.Id;
 
         // Sources — one small microphone dropdown; browser + soundboard automatic
         var sources = new StackPanel();
@@ -91,7 +100,7 @@ public partial class ShellWindow
         output.Children.Add(SectionTitle("Output"));
         output.Children.Add(CaptionLabel("Call output (virtual cable)"));
         output.Children.Add(ThemedDropdown(
-            outputs.Select(o => (o.Id, o.Name)).ToList(), _prefs.SelectedAudioOutputId,
+            outputs.Where(o => o.IsVirtualCable).Select(o => (o.Id, o.Name)).ToList(), _prefs.SelectedAudioOutputId,
             outputs.Count == 0 ? "No output devices found" : "Select call output",
             !_sharing && outputs.Count > 0,
             id => { _prefs.SelectedAudioOutputId = id; QueueSave(); }));
@@ -751,9 +760,10 @@ public partial class ShellWindow
                 return;
             }
             // Browser process: the WebView2 browser process for the active
-            // service (created on first open); fall back to our own process
-            // tree so local sources still mix.
-            var browserPid = (uint)Environment.ProcessId;
+            // service (created on first open). 0 = none open yet; the router
+            // then skips browser capture. NEVER our own process: including
+            // it captures our monitor/cable output and re-mixes it (echo).
+            var browserPid = 0u;
             var webView = ActiveWebView() ?? _webViews.Values.FirstOrDefault();
             if (webView?.CoreWebView2 is not null)
             {

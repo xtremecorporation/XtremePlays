@@ -1,4 +1,4 @@
-# Third-party notices — X-TREME PLAY'S 3.0.2
+# Third-party notices — X-TREME PLAY'S 3.0.3
 
 X-TREME PLAY'S itself is MIT-licensed (see `LICENSE`). The components below
 keep their own licenses; this file is the credit record, and the same
