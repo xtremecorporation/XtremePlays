@@ -14,6 +14,7 @@ using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
 using NAudio.CoreAudioApi;
+using Velopack;
 using XtremePlays.App.Models;
 using XtremePlays.App.Services;
 using XtremePlays.App.Views;
@@ -53,6 +54,8 @@ public partial class ShellWindow : Window
     private bool _musicHotkeyRegistered;
     private bool _updatePromptShown;
     private bool _isUpdateDownloadActive;
+    private bool _isUpdateCheckActive;
+    private UpdateInfo? _availableUpdate;
     private bool _adBlockFilterRegistered;
     private long _blockedAdRequestCount;
     private string? _hotkeyCaptureTarget;
@@ -64,6 +67,8 @@ public partial class ShellWindow : Window
     public ShellWindow()
     {
         InitializeComponent();
+        GoogleSignInButton.Content = "Account";
+        System.Windows.Automation.AutomationProperties.SetName(GoogleSignInButton, "Open Google account sign-in in the app browser");
         AboutVersionText.Text = $"Version {typeof(App).Assembly.GetName().Version?.ToString(3) ?? "2.0.0"} · X-TREME CORPORATION";
         BookmarkList.ItemsSource = _bookmarks;
         QuickBookmarkSelector.ItemsSource = _bookmarks;
@@ -144,14 +149,18 @@ public partial class ShellWindow : Window
                 TransferTitleText.Text = "Downloading app update…";
                 TransferDetailText.Text = "You can keep using X-TREME PLAY'S while it downloads.";
             });
-            var update = await _updateService.CheckAndDownloadAsync(progress);
+            var availableUpdate = await _updateService.CheckForUpdatesAsync();
             if (_isFinishingClose) return;
-            if (update is null)
+            if (availableUpdate is null)
             {
                 _isUpdateDownloadActive = false;
                 TransferPanel.Visibility = Visibility.Collapsed;
                 return;
             }
+
+            ShowAvailableUpdate(availableUpdate);
+            var update = await _updateService.DownloadUpdateAsync(availableUpdate, progress);
+            if (_isFinishingClose) return;
 
             TransferProgressBar.IsIndeterminate = false;
             TransferProgressBar.Value = 100;
@@ -159,42 +168,13 @@ public partial class ShellWindow : Window
             TransferTitleText.Text = $"Version {update.Version} is ready";
             TransferDetailText.Text = "Choose when to restart and install the update.";
             SetStatus($"Version {update.Version} downloaded. Choose when to install it.");
+            AboutUpdateVersionButton.Content = $"Version {update.Version} ready · Install";
+            AboutUpdateStatusText.Text = $"Version {update.Version} downloaded. Choose when to install it.";
             _isUpdateDownloadActive = false;
 
             if (_updatePromptShown) return;
             _updatePromptShown = true;
-            var prompt = new UpdateReadyWindow(update.Version.ToString()) { Owner = this };
-            if (prompt.ShowDialog() != true)
-            {
-                TransferTitleText.Text = $"Update {update.Version} is ready";
-                TransferDetailText.Text = "It will install automatically the next time you open X-TREME PLAY'S.";
-                SetStatus($"Update {update.Version} is saved. It will install the next time you open the app.");
-                return;
-            }
-
-            if (!_compactMode)
-            {
-                _preferences.WindowWidth = Width;
-                _preferences.WindowHeight = Height;
-                _preferences.WindowLeft = Left;
-                _preferences.WindowTop = Top;
-            }
-            else
-            {
-                _preferences.WindowWidth = _normalWidth;
-                _preferences.WindowHeight = _normalHeight;
-                _preferences.AlwaysOnTop = _topmostBeforeCompact;
-            }
-
-            if (Browser.Source is not null) _preferences.LastUrl = Browser.Source.ToString();
-            _preferences.Bookmarks = _bookmarks.Select(bookmark => new Bookmark { Title = bookmark.Title, Url = bookmark.Url }).ToList();
-            if (!await SavePreferencesSafelyAsync()) return;
-
-            _audioMeterTimer.Stop();
-            _audioMixingRouter.Stop();
-            _isFinishingClose = true;
-            await Task.Delay(500);
-            _updateService.ApplyUpdatesAndRestart(update);
+            await PromptToInstallDownloadedUpdateAsync(update);
         }
         catch (Exception exception)
         {
@@ -203,6 +183,156 @@ public partial class ShellWindow : Window
             TransferPanel.Visibility = Visibility.Collapsed;
             SetStatus($"Could not check or apply updates: {exception.Message}. The app will retry next time.", isError: true);
         }
+    }
+
+    private void ShowAvailableUpdate(UpdateInfo update)
+    {
+        _availableUpdate = update;
+        AboutUpdateVersionButton.Content = $"Version {update.TargetFullRelease.Version} available · Download";
+        AboutUpdateVersionButton.Visibility = Visibility.Visible;
+    }
+
+    private async void CheckForUpdatesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isUpdateCheckActive || _isUpdateDownloadActive)
+        {
+            AboutUpdateStatusText.Text = "An update check or download is already in progress.";
+            return;
+        }
+        if (AppPaths.IsPortable)
+        {
+            AboutUpdateStatusText.Text = "Portable builds do not update themselves. Download the latest Full Setup from GitHub Releases to update.";
+            return;
+        }
+
+        _isUpdateCheckActive = true;
+        AboutCheckForUpdatesButton.IsEnabled = false;
+        AboutUpdateStatusText.Text = "Checking for updates…";
+        try
+        {
+            var update = await _updateService.CheckForUpdatesAsync();
+            if (_isFinishingClose) return;
+            if (update is null)
+            {
+                _availableUpdate = null;
+                AboutUpdateVersionButton.Visibility = Visibility.Collapsed;
+                AboutUpdateStatusText.Text = "You're up to date. Updates are also checked automatically when the app opens.";
+                return;
+            }
+
+            ShowAvailableUpdate(update);
+            AboutUpdateStatusText.Text = $"Version {update.TargetFullRelease.Version} is available. Choose Download to get it now.";
+        }
+        catch (Exception exception)
+        {
+            AboutUpdateStatusText.Text = $"Could not check for updates: {exception.Message}. Try again later.";
+        }
+        finally
+        {
+            _isUpdateCheckActive = false;
+            AboutCheckForUpdatesButton.IsEnabled = true;
+        }
+    }
+
+    private async void InstallAvailableUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_availableUpdate is null || _isUpdateCheckActive || _isUpdateDownloadActive) return;
+        if (AppPaths.IsPortable)
+        {
+            AboutUpdateStatusText.Text = "Portable builds do not update themselves. Download the latest Full Setup from GitHub Releases to update.";
+            return;
+        }
+
+        var availableUpdate = _availableUpdate;
+        _isUpdateCheckActive = true;
+        _isUpdateDownloadActive = true;
+        AboutCheckForUpdatesButton.IsEnabled = false;
+        AboutUpdateVersionButton.IsEnabled = false;
+        TransferPanel.Visibility = Visibility.Visible;
+        TransferTitleText.Text = "Downloading app update…";
+        TransferDetailText.Text = "You can keep using X-TREME PLAY'S while it downloads.";
+        TransferProgressBar.IsIndeterminate = true;
+        TransferPercentText.Text = string.Empty;
+        AboutUpdateStatusText.Text = $"Downloading version {availableUpdate.TargetFullRelease.Version}…";
+
+        var progress = new Progress<int>(percent =>
+        {
+            if (_isFinishingClose) return;
+            TransferProgressBar.IsIndeterminate = false;
+            TransferProgressBar.Value = Math.Clamp(percent, 0, 100);
+            TransferPercentText.Text = $"{Math.Clamp(percent, 0, 100)}%";
+            AboutUpdateStatusText.Text = $"Downloading version {availableUpdate.TargetFullRelease.Version}… {Math.Clamp(percent, 0, 100)}%";
+        });
+
+        try
+        {
+            var update = await _updateService.DownloadUpdateAsync(availableUpdate, progress);
+            if (_isFinishingClose) return;
+
+            TransferProgressBar.IsIndeterminate = false;
+            TransferProgressBar.Value = 100;
+            TransferPercentText.Text = "Ready";
+            TransferTitleText.Text = $"Version {update.Version} is ready";
+            TransferDetailText.Text = "Choose when to restart and install the update.";
+            SetStatus($"Version {update.Version} downloaded. Choose when to install it.");
+            AboutUpdateVersionButton.Content = $"Version {update.Version} ready · Install";
+            AboutUpdateStatusText.Text = $"Version {update.Version} downloaded. Choose when to install it.";
+            _isUpdateDownloadActive = false;
+
+            _updatePromptShown = true;
+            await PromptToInstallDownloadedUpdateAsync(update);
+        }
+        catch (Exception exception)
+        {
+            _isFinishingClose = false;
+            _isUpdateDownloadActive = false;
+            TransferPanel.Visibility = Visibility.Collapsed;
+            AboutUpdateStatusText.Text = $"Could not download the update: {exception.Message}. Try again later.";
+            SetStatus($"Could not download the update: {exception.Message}.", isError: true);
+        }
+        finally
+        {
+            _isUpdateCheckActive = false;
+            AboutCheckForUpdatesButton.IsEnabled = true;
+            AboutUpdateVersionButton.IsEnabled = true;
+        }
+    }
+
+    private async Task PromptToInstallDownloadedUpdateAsync(VelopackAsset update)
+    {
+        var prompt = new UpdateReadyWindow(update.Version.ToString()) { Owner = this };
+        if (prompt.ShowDialog() != true)
+        {
+            TransferTitleText.Text = $"Update {update.Version} is ready";
+            TransferDetailText.Text = "It will install automatically the next time you open X-TREME PLAY'S.";
+            SetStatus($"Update {update.Version} is saved. It will install the next time you open the app.");
+            AboutUpdateStatusText.Text = $"Update {update.Version} is saved. It will install automatically the next time you open X-TREME PLAY'S.";
+            return;
+        }
+
+        if (!_compactMode)
+        {
+            _preferences.WindowWidth = Width;
+            _preferences.WindowHeight = Height;
+            _preferences.WindowLeft = Left;
+            _preferences.WindowTop = Top;
+        }
+        else
+        {
+            _preferences.WindowWidth = _normalWidth;
+            _preferences.WindowHeight = _normalHeight;
+            _preferences.AlwaysOnTop = _topmostBeforeCompact;
+        }
+
+        if (Browser.Source is not null) _preferences.LastUrl = Browser.Source.ToString();
+        _preferences.Bookmarks = _bookmarks.Select(bookmark => new Bookmark { Title = bookmark.Title, Url = bookmark.Url }).ToList();
+        if (!await SavePreferencesSafelyAsync()) return;
+
+        _audioMeterTimer.Stop();
+        _audioMixingRouter.Stop();
+        _isFinishingClose = true;
+        await Task.Delay(500);
+        _updateService.ApplyUpdatesAndRestart(update);
     }
 
     private void TransferProgressChanged(DownloadProgressUpdate? update)
