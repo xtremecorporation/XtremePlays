@@ -181,7 +181,7 @@ public static class PluginCatalogService
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.1");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.2");
         return client;
     }
 }

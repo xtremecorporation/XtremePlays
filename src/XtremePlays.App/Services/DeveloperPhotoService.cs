@@ -29,7 +29,7 @@ public static class DeveloperPhotoService
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.1 (+https://xtcorp.pro.bd)");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.2 (+https://xtcorp.pro.bd)");
         client.DefaultRequestHeaders.Accept.ParseAdd("image/jpeg, image/png, image/webp, image/*;q=0.8");
         return client;
     }

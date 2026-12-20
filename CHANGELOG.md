@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.2
+
+- One SFX at a time: playing a sound now stops the previous SFX
+  immediately, so two dialogue clips never talk over each other. Clicking
+  the same sound again restarts it from the beginning. Music and Downloads
+  playback are unaffected.
+
 ## 3.0.1
 
 - SFX board fixes: clicking anywhere on a sound card plays it (favourite

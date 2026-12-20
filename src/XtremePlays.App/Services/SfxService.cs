@@ -18,8 +18,9 @@ public sealed class SfxSound
 }
 
 /// <summary>Soundboard: user imports (copied into Sfx\User) + sfx-pack
-/// plugins (manifest.json with a sounds array). Overlapping voices, pulled
-/// by the local monitor or the sharing router. No copyrighted sounds ship.</summary>
+/// plugins (manifest.json with a sounds array). One voice at a time:
+/// playing a new sound stops the previous one immediately. Pulled by the
+/// local monitor or the sharing router. No copyrighted sounds ship.</summary>
 public sealed class SfxService : ISampleSource, IDisposable
 {
     public const string UserPackName = "My SFX";
@@ -122,11 +123,19 @@ public sealed class SfxService : ISampleSource, IDisposable
         Voice voice;
         try { voice = new Voice(sound.Id, sound.FilePath, Math.Clamp(sound.Volume, 0f, 2f)); }
         catch { return false; }
+        List<Voice> stopped;
         lock (_gate)
         {
             if (_disposed) { voice.Dispose(); return false; }
+            // One SFX at a time: the new sound replaces whatever is playing
+            // (clicking the same sound again restarts it from the beginning).
+            stopped = [.. _voices];
+            _voices.Clear();
             _voices.Add(voice);
         }
+        foreach (var previous in stopped) previous.Dispose();
+        // Single notification after the swap: the previous card's button
+        // reverts to ▶ and the new card shows its playing state.
         PlaybackStateChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
