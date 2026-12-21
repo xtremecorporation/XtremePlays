@@ -47,6 +47,12 @@ public sealed class AppPreferences
     public bool StartWithWindows { get; set; }
     public bool LaunchToMiniPlayer { get; set; }
     public bool MonitorEnabled { get; set; } = true;
+    /// <summary>Device SFX/Downloads and the sharing monitor play on.
+    /// Null = system default (the same output browser music uses).</summary>
+    public string? ListenOutputDeviceId { get; set; }
+    /// <summary>Device browser/WebView music plays on (applied in-page via
+    /// setSinkId). Null = system default.</summary>
+    public string? BrowserOutputDeviceId { get; set; }
     public bool NoiseReductionEnabled { get; set; } = true;
     public bool QuickMute { get; set; }
     public List<string> PinnedServiceIds { get; set; } = ["youtube", "youtube-music", "spotify"];
@@ -57,6 +63,16 @@ public sealed class AppPreferences
     public double? MiniTop { get; set; }
     public int PlayerVolumePercent { get; set; } = 80;
     public string? JamendoClientId { get; set; }
+
+    // 3.0.4 SFX pop-out + recording privacy
+    /// <summary>Hide the SFX pop-out and mini player from screen
+    /// recording / screen share (WDA_EXCLUDEFROMCAPTURE). Default off.</summary>
+    public bool HideFromRecording { get; set; }
+    public double? PopOutLeft { get; set; }
+    public double? PopOutTop { get; set; }
+    public double PopOutWidth { get; set; } = 340;
+    public double PopOutHeight { get; set; } = 560;
+    public bool PopOutTopmost { get; set; } = true;
 
     public static List<Bookmark> DefaultBookmarks() => [];
 }

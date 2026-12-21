@@ -15,7 +15,19 @@ public sealed class LocalMonitorPlayer : IDisposable
     private float _peak;
 
     public LocalMonitorPlayer(IReadOnlyList<ISampleSource> sources) => _sources = sources.ToArray();
+    /// <summary>Chosen listen device; null = system default (same output
+    /// browser music uses). Set before Start, or call Restart to apply.</summary>
+    public string? PreferredDeviceId { get; set; }
+    public string? CurrentDeviceName { get; private set; }
     public bool IsRunning => _player is not null;
+
+    /// <summary>Re-open on the (new) preferred device immediately.</summary>
+    public void Restart()
+    {
+        var wasRunning = IsRunning;
+        Stop();
+        if (wasRunning) Start();
+    }
     public float PeakLevel => Volatile.Read(ref _peak);
 
     public void Start()
@@ -23,10 +35,11 @@ public sealed class LocalMonitorPlayer : IDisposable
         if (_player is not null) return;
         try
         {
-            _device = AudioEndpointDiscovery.OpenAudibleRenderDevice();
+            _device = AudioEndpointDiscovery.OpenListenRenderDevice(PreferredDeviceId);
             var builder = new WasapiPlayerBuilder().WithSharedMode().WithLatency(100);
             if (_device is not null) builder.WithDevice(_device);
             _player = builder.Build();
+            CurrentDeviceName = _device?.FriendlyName;
             CrashLog.Step(_device is null
                 ? "LocalMonitor started on system default output"
                 : $"LocalMonitor started on '{_device.FriendlyName}'");
@@ -47,6 +60,7 @@ public sealed class LocalMonitorPlayer : IDisposable
         _player = null;
         try { _device?.Dispose(); } catch { }
         _device = null;
+        CurrentDeviceName = null;
         Volatile.Write(ref _peak, 0);
     }
 

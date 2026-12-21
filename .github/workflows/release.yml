@@ -50,6 +50,21 @@ jobs:
         shell: pwsh
         run: dotnet tool install --global vpk --version 1.2.161
 
+      - name: Cache RNNoise DLL
+        id: rnnoise-cache
+        uses: actions/cache@v4
+        with:
+          path: artifacts/rnnoise
+          key: rnnoise-v0.2-904a876dce1f9ab8860c0a5000ed151f9f6eef58-win-x64-v1
+
+      # Best-effort: a failure only warns; publish-velopack.ps1 then ships
+      # without rnnoise.dll and the app falls back silently at runtime.
+      - name: Build RNNoise AI noise reduction DLL
+        if: steps.rnnoise-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: ./packaging/build-rnnoise.ps1
+
       - name: Publish the app without portable-mode data
         shell: pwsh
         run: ./packaging/publish-velopack.ps1

@@ -14,8 +14,137 @@ public partial class ShellWindow
 {
     private string _sfxCategory = "All";
     private readonly Dictionary<string, Button> _sfxPlayButtons = [];
+    private readonly Dictionary<string, Button> _sfxHeartButtons = [];
     private bool _sfxStateHooked;
+    private SfxPopOutWindow? _sfxPopOut;
+    private Slider? _sfxPanelVolumeSlider;
+    private bool _syncingSfxVolume;
+    // Panel rebuild cache: signature of everything the built panel
+    // shows except favourites/volume (those update in place). Opening
+    // the SFX board again with nothing changed reuses the built cards
+    // instead of rebuilding 100+ pads with visualizers.
+    private string? _sfxPanelSignature;
+    private string? _listenNameCacheKey;
+    private string? _listenNameCache;
     private DownloadProgressEventArgs? _downloadProgress;
+
+    private void InvalidateSfxPanelCache()
+    {
+        _sfxPanelSignature = null;
+        _listenNameCacheKey = null;
+        _listenNameCache = null;
+    }
+
+    /// <summary>Current SFX output device name for the board header.
+    /// Resolving it enumerates audio endpoints (COM), so it is cached
+    /// per listen-device selection and dropped on device hotplug.</summary>
+    private string ListenOutputName()
+    {
+        var key = $"{_prefs.ListenOutputDeviceId}|{_localMonitor.CurrentDeviceName}";
+        if (_listenNameCacheKey == key && _listenNameCache is not null)
+            return _listenNameCache;
+        _listenNameCache = _localMonitor.CurrentDeviceName
+            ?? AudioEndpointDiscovery.ResolveListenRenderEndpoint(_prefs.ListenOutputDeviceId)?.Name
+            ?? "System default";
+        _listenNameCacheKey = key;
+        return _listenNameCache;
+    }
+
+    /// <summary>One place for SFX volume: prefs, engine, player-bar
+    /// slider, board slider and pop-out slider all stay in sync.</summary>
+    private void SetSfxVolumePercent(int percent)
+    {
+        percent = Math.Clamp(percent, 0, 200);
+        _prefs.SfxVolumePercent = percent;
+        _sfx.Volume = percent / 100f;
+        if (!_syncingSfxVolume)
+        {
+            _syncingSfxVolume = true;
+            try
+            {
+                if ((int)SfxVolumeSlider.Value != percent) SfxVolumeSlider.Value = percent;
+                if (_sfxPanelVolumeSlider is not null &&
+                    (int)_sfxPanelVolumeSlider.Value != percent)
+                    _sfxPanelVolumeSlider.Value = percent;
+            }
+            finally { _syncingSfxVolume = false; }
+        }
+        _sfxPopOut?.RefreshVolume();
+        QueueSave();
+    }
+
+    /// <summary>One place for favourite toggles (board + pop-out):
+    /// hearts update in place; only the Favourites view rebuilds,
+    /// because a pad leaves/joins that list.</summary>
+    private void ToggleSfxFavourite(SfxSound sound)
+    {
+        if (!_prefs.FavoriteSfxIds.Remove(sound.Id)) _prefs.FavoriteSfxIds.Add(sound.Id);
+        QueueSave();
+        if (_sfxHeartButtons.TryGetValue(sound.Id, out var heart))
+            heart.Content = _prefs.FavoriteSfxIds.Contains(sound.Id) ? "♥" : "♡";
+        if (_sfxCategory == "Favourites" && _currentPanel == "sfx") BuildSfxPanel();
+    }
+
+    /// <summary>Open (or focus) the single SFX pop-out overlay. It is
+    /// deliberately not owned by the main window, so minimizing or
+    /// hiding the main window leaves the overlay on screen. Size,
+    /// position and pin state persist in prefs.</summary>
+    private void ShowSfxPopOut()
+    {
+        if (_sfxPopOut is not null)
+        {
+            if (_sfxPopOut.WindowState == WindowState.Minimized)
+                _sfxPopOut.WindowState = WindowState.Normal;
+            _sfxPopOut.Activate();
+            _sfxPopOut.Focus();
+            return;
+        }
+        var popOut = new SfxPopOutWindow(
+            _sfx,
+            getSounds: () => _sfx.Sounds,
+            playToggle: PlaySfx,
+            isFavourite: id => _prefs.FavoriteSfxIds.Contains(id),
+            toggleFavourite: ToggleSfxFavourite,
+            getVolumePercent: () => _prefs.SfxVolumePercent,
+            setVolumePercent: SetSfxVolumePercent,
+            onTopmostChanged: topmost => { _prefs.PopOutTopmost = topmost; QueueSave(); },
+            topmost: _prefs.PopOutTopmost);
+        popOut.Width = Math.Clamp(_prefs.PopOutWidth, 280, SystemParameters.VirtualScreenWidth);
+        popOut.Height = Math.Clamp(_prefs.PopOutHeight, 420, SystemParameters.VirtualScreenHeight);
+        if (_prefs.PopOutLeft is { } left && _prefs.PopOutTop is { } top)
+        {
+            popOut.Left = Math.Clamp(left, SystemParameters.VirtualScreenLeft,
+                SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - 200);
+            popOut.Top = Math.Clamp(top, SystemParameters.VirtualScreenTop,
+                SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - 120);
+        }
+        else
+        {
+            popOut.Left = SystemParameters.WorkArea.Right - popOut.Width - 24;
+            popOut.Top = SystemParameters.WorkArea.Top + 24;
+        }
+        void RememberGeometry()
+        {
+            if (popOut.WindowState != WindowState.Normal) return;
+            _prefs.PopOutLeft = popOut.Left;
+            _prefs.PopOutTop = popOut.Top;
+            _prefs.PopOutWidth = popOut.Width;
+            _prefs.PopOutHeight = popOut.Height;
+            _prefs.PopOutTopmost = popOut.Topmost;
+            QueueSave();
+        }
+        popOut.LocationChanged += (_, _) => RememberGeometry();
+        popOut.SizeChanged += (_, _) => RememberGeometry();
+        popOut.Closed += (_, _) =>
+        {
+            RememberGeometry();
+            if (ReferenceEquals(_sfxPopOut, popOut)) _sfxPopOut = null;
+        };
+        _sfxPopOut = popOut;
+        popOut.Show();
+        ApplyCapturePrivacy();
+        popOut.Activate();
+    }
 
     // ------------------------------------------------------------ SFX
     private List<SfxSound> VisibleSfxSounds() => _sfx.Sounds
@@ -25,12 +154,24 @@ public partial class ShellWindow
 
     private void PlaySfx(SfxSound sound)
     {
+        // Toggle: clicking the SFX that is already playing stops it.
+        // Clicking a different one stops the previous and plays the new.
+        if (_sfx.IsPlaying(sound.Id))
+        {
+            _sfx.StopAll();
+            CrashLog.Step($"SFX stop (toggle) '{sound.Name}'");
+            UpdateSfxPlayButtons();
+            UpdateNowPlaying();
+            return;
+        }
         if (!_sharing && !_localMonitor.IsRunning) _localMonitor.Start();
         CrashLog.Step(
-            $"SFX play '{sound.Name}' sharing={_sharing} monitorRunning={_localMonitor.IsRunning}");
+            $"SFX play '{sound.Name}' sharing={_sharing} monitorRunning={_localMonitor.IsRunning} " +
+            $"output='{_localMonitor.CurrentDeviceName ?? "sharing monitor/system default"}'");
         if (!_sfx.Play(sound.Id))
             ShowToast($"Could not play {sound.Name}. The file may be missing or unsupported.");
         UpdateSfxPlayButtons();
+        UpdateNowPlaying();
     }
 
     private void UpdateSfxPlayButtons()
@@ -40,7 +181,7 @@ public partial class ShellWindow
             var playing = _sfx.IsPlaying(id);
             button.Content = playing ? "■" : "▶";
             button.Opacity = playing ? 0.75 : 1;
-            button.ToolTip = playing ? "Playing…" : "Play";
+            button.ToolTip = playing ? "Stop" : "Play";
         }
     }
 
@@ -52,7 +193,28 @@ public partial class ShellWindow
             _sfx.PlaybackStateChanged += (_, _) =>
                 Dispatcher.BeginInvoke(UpdateSfxPlayButtons);
         }
+        // Reuse the built panel when nothing it shows has changed
+        // (favourites and volume update in place, play state updates
+        // buttons only — see ToggleSfxFavourite/SetSfxVolumePercent/
+        // UpdateSfxPlayButtons).
+        var signature = string.Join("|", _sfxCategory, _sharing, ListenOutputName(),
+            _sfxCategory == "Favourites" ? string.Join(",", _prefs.FavoriteSfxIds) : string.Empty,
+            string.Join(",", _sfx.Sounds.Select(s => $"{s.Id}:{s.Name}:{s.PackName}:{s.Category}")));
+        if (signature == _sfxPanelSignature && SfxContent.Children.Count > 0)
+        {
+            UpdateSfxPlayButtons();
+            if (_sfxPanelVolumeSlider is not null &&
+                (int)_sfxPanelVolumeSlider.Value != _prefs.SfxVolumePercent)
+            {
+                _syncingSfxVolume = true;
+                try { _sfxPanelVolumeSlider.Value = _prefs.SfxVolumePercent; }
+                finally { _syncingSfxVolume = false; }
+            }
+            return;
+        }
+        _sfxPanelSignature = signature;
         _sfxPlayButtons.Clear();
+        _sfxHeartButtons.Clear();
         SfxContent.Children.Clear();
         var categories = new WrapPanel();
         foreach (var category in new[] { "All", "Reactions", "Gaming", "Memes", "Nature", "Custom", "Favourites" })
@@ -61,8 +223,13 @@ public partial class ShellWindow
             categories.Children.Add(CompactChipBtn(Btn(name, () => { _sfxCategory = name; BuildSfxPanel(); },
                 _sfxCategory == name ? "ChipButtonSelected" : "ChipButton")));
         }
+        var popOutButton = CompactChipBtn(Btn("Pop out", ShowSfxPopOut, "PrimaryButton"));
+        popOutButton.ToolTip = "Floating SFX overlay — stays on screen while the main window is minimized";
+        categories.Children.Add(popOutButton);
         categories.Children.Add(CompactChipBtn(Btn("Add your sound", ImportSfx, "PrimaryButton")));
         categories.Children.Add(CompactChipBtn(Btn("Stop all", () => _sfx.StopAll(), "ChipButton")));
+        categories.Children.Add(CompactChipBtn(Btn(
+            $"Output: {ListenOutputName()}", () => ShowPanel("audio"), "ChipButton")));
         SfxContent.Children.Add(categories);
 
         var sounds = VisibleSfxSounds();
@@ -91,12 +258,9 @@ public partial class ShellWindow
             _sfxPlayButtons[sound.Id] = play;
             header.Children.Add(play);
             var favourite = _prefs.FavoriteSfxIds.Contains(sound.Id);
-            var heart = CompactIconBtn(Btn(favourite ? "♥" : "♡", () =>
-            {
-                if (!_prefs.FavoriteSfxIds.Remove(sound.Id)) _prefs.FavoriteSfxIds.Add(sound.Id);
-                QueueSave();
-                BuildSfxPanel();
-            }, "IconButton"));
+            var heart = CompactIconBtn(Btn(favourite ? "♥" : "♡",
+                () => ToggleSfxFavourite(sound), "IconButton"));
+            _sfxHeartButtons[sound.Id] = heart;
             Grid.SetColumn(heart, 1);
             header.Children.Add(heart);
             panel.Children.Add(header);
@@ -148,11 +312,10 @@ public partial class ShellWindow
             Style = (Style)FindResource("AuroraSlider"), Width = 180, Minimum = 0, Maximum = 200,
             Value = _prefs.SfxVolumePercent, Margin = new Thickness(10, 0, 0, 0)
         };
+        _sfxPanelVolumeSlider = slider;
         slider.ValueChanged += (_, e) =>
         {
-            _prefs.SfxVolumePercent = (int)e.NewValue;
-            _sfx.Volume = (float)(e.NewValue / 100);
-            QueueSave();
+            if (!_syncingSfxVolume) SetSfxVolumePercent((int)e.NewValue);
         };
         volumeRow.Children.Add(slider);
         footer.Children.Add(volumeRow);

@@ -49,6 +49,17 @@ public sealed class SfxService : ISampleSource, IDisposable
     {
         lock (_gate) return _voices.Any(v => v.SoundId == id);
     }
+    public SfxSound? CurrentSound
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var id = _voices.FirstOrDefault()?.SoundId;
+                return id is null ? null : _sounds.FirstOrDefault(s => s.Id == id);
+            }
+        }
+    }
     public IReadOnlyCollection<string> ActiveSoundIds
     {
         get { lock (_gate) return _voices.Select(v => v.SoundId).Distinct().ToArray(); }

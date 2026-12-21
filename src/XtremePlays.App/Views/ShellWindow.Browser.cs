@@ -65,8 +65,9 @@ public partial class ShellWindow
     {
         foreach (var (id, view) in _webViews)
         {
-            var active = id == _activeServiceId && _currentPanel == "browser";
-            view.Visibility = active ? Visibility.Visible : Visibility.Hidden;
+            var active = id == _activeServiceId;
+            view.Visibility = active && _currentPanel == "browser"
+                ? Visibility.Visible : Visibility.Hidden;
             try
             {
                 if (view.CoreWebView2 is { } core)
@@ -270,7 +271,14 @@ public partial class ShellWindow
                 {
                     _browserEnvironment = await CoreWebView2Environment.CreateAsync(
                             null, folder,
-                            new CoreWebView2EnvironmentOptions { AreBrowserExtensionsEnabled = true })
+                            new CoreWebView2EnvironmentOptions
+                            {
+                                AreBrowserExtensionsEnabled = true,
+                                AdditionalBrowserArguments =
+                                    "--disable-background-timer-throttling " +
+                                    "--disable-backgrounding-occluded-windows " +
+                                    "--disable-renderer-backgrounding"
+                            })
                         .WaitAsync(TimeSpan.FromSeconds(30));
                     _extensionsEnabledInEnvironment = true;
                     CrashLog.Step($"WebView environment created (extensions enabled, attempt {attempt})");
@@ -472,6 +480,7 @@ public partial class ShellWindow
             if (e.IsSuccess)
             {
                 _navigationRetried.Remove(serviceId);
+                _ = ApplyBrowserOutputToAsync(core);
                 return;
             }
             // Retry a failed first navigation exactly once (transient
@@ -620,7 +629,7 @@ public partial class ShellWindow
             ? null
             : (title.Trim(), string.IsNullOrWhiteSpace(artist) ? null : artist.Trim(),
                MusicServices.ById(_activeServiceId).Name);
-        UpdateNowPlaying(); // icon/title always reflect real state
+        if (changed) UpdateNowPlaying();
     }
 
     private void BrowserBack_Click(object sender, RoutedEventArgs e)
@@ -701,5 +710,86 @@ public partial class ShellWindow
             CrashLog.Write("AdBlockEnable", ex);
             ShowToast($"AdBlock could not start: {ex.Message}");
         }
+    }
+
+    // ------------------------------------------------ browser music output
+    // WebView2 has no managed per-device audio API, so browser music is
+    // routed with the standard web platform API: enumerateDevices +
+    // HTMLMediaElement.setSinkId, matched by device label, re-applied on
+    // an interval so SPA-created media elements pick it up too.
+    private string? BrowserOutputName() =>
+        _prefs.BrowserOutputDeviceId is null ? null
+        : _endpoints.FirstOrDefault(o => o.Id == _prefs.BrowserOutputDeviceId)?.Name;
+
+    private static string BrowserOutputScript(string? deviceName)
+    {
+        var target = JsonSerializer.Serialize(deviceName ?? "");
+        return $$"""
+            (async () => {
+              const target = {{target}};
+              const norm = s => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+              async function apply() {
+                try {
+                  let sink = '';
+                  if (target) {
+                    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices)
+                      return 'no-api';
+                    const devices = await navigator.mediaDevices.enumerateDevices();
+                    const outs = devices.filter(d => d.kind === 'audiooutput');
+                    const nt = norm(target);
+                    const hit = outs.find(d => norm(d.label) === nt)
+                      || outs.find(d => norm(d.label) && (norm(d.label).includes(nt) || nt.includes(norm(d.label))));
+                    if (!hit) return 'not-found:' + outs.map(d => d.label || '(unnamed)').join('|');
+                    sink = hit.deviceId;
+                  }
+                  let applied = 0;
+                  for (const m of document.querySelectorAll('video,audio')) {
+                    if (m.setSinkId) { try { await m.setSinkId(sink); applied++; } catch (e) { } }
+                  }
+                  return 'ok:' + applied;
+                } catch (e) { return 'error:' + e.message; }
+              }
+              window.__xtOutputTarget = target;
+              if (window.__xtOutputTimer) clearInterval(window.__xtOutputTimer);
+              window.__xtOutputTimer = setInterval(() => { apply(); }, 2000);
+              return await apply();
+            })()
+            """;
+    }
+
+    private async Task<string> ApplyBrowserOutputToAsync(CoreWebView2 core)
+    {
+        try
+        {
+            var result = await core.ExecuteScriptAsync(BrowserOutputScript(BrowserOutputName()));
+            var text = JsonSerializer.Deserialize<string>(result) ?? result;
+            CrashLog.Step($"Browser output apply -> {text}");
+            return text;
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("BrowserOutput", ex);
+            return "error:" + ex.Message;
+        }
+    }
+
+    private async Task ApplyBrowserOutputAsync(string? deviceName, bool toast)
+    {
+        var cores = _webViews.Values
+            .Select(v => v.CoreWebView2).Where(c => c is not null).Cast<CoreWebView2>().ToList();
+        if (cores.Count == 0)
+        {
+            if (toast) ShowToast(
+                $"Browser Music output: {deviceName ?? "System default"}. Applies when a service opens.");
+            return;
+        }
+        var results = new List<string>();
+        foreach (var core in cores) results.Add(await ApplyBrowserOutputToAsync(core));
+        if (!toast) return;
+        if (results.Any(r => r.StartsWith("ok", StringComparison.Ordinal)))
+            ShowToast($"Browser Music output: {deviceName ?? "System default"}");
+        else
+            ShowToast("Could not switch browser music output on the open page yet. " +
+                      "It will apply when the service page reloads or reopens.");
     }
 }

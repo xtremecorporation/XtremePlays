@@ -31,6 +31,21 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Cache RNNoise DLL
+        id: rnnoise-cache
+        uses: actions/cache@v4
+        with:
+          path: artifacts/rnnoise
+          key: rnnoise-v0.2-904a876dce1f9ab8860c0a5000ed151f9f6eef58-win-x64-v1
+
+      # Best-effort: a failure only warns; the app falls back silently at
+      # runtime when rnnoise.dll is absent, so CI/release never break on it.
+      - name: Build RNNoise AI noise reduction DLL
+        if: steps.rnnoise-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: pwsh
+        run: ./packaging/build-rnnoise.ps1
+
       - name: Build Brave ad-block engine
         shell: pwsh
         run: ./packaging/build-adblock.ps1

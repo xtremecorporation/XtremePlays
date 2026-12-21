@@ -82,8 +82,24 @@ if (Test-Path -LiteralPath (Join-Path $publishFullPath 'portable.flag')) {
     throw 'Portable mode must not be included in the update package because updates replace the current app folder.'
 }
 
+# RNNoise AI noise reduction DLL (built by packaging/build-rnnoise.ps1 in
+# CI). Optional by design: when missing, warn and ship without it — the app
+# detects the absent DLL at runtime and uses its silent safety fallback.
+$rnnoiseDll = Join-Path $repoRoot 'artifacts\rnnoise\rnnoise.dll'
+$rnnoiseLicense = Join-Path $repoRoot 'artifacts\rnnoise\RNNOISE-COPYING.txt'
+if (Test-Path -LiteralPath $rnnoiseDll -PathType Leaf) {
+    Copy-Item -LiteralPath $rnnoiseDll -Destination (Join-Path $publishFullPath 'rnnoise.dll') -Force
+    Write-Host 'RNNoise AI noise reduction DLL included: rnnoise.dll'
+}
+else {
+    Write-Warning 'artifacts/rnnoise/rnnoise.dll not found; shipping without RNNoise AI noise reduction (app uses its silent safety fallback).'
+}
+
 $thirdPartyDir = Join-Path $publishFullPath 'ThirdParty'
 New-Item -ItemType Directory -Path $thirdPartyDir -Force | Out-Null
+if (Test-Path -LiteralPath $rnnoiseLicense -PathType Leaf) {
+    Copy-Item -LiteralPath $rnnoiseLicense -Destination (Join-Path $thirdPartyDir 'RNNOISE-COPYING.txt') -Force
+}
 Copy-Item -LiteralPath $noticeFile -Destination (Join-Path $thirdPartyDir 'VB-CABLE-NOTICE.txt') -Force
 Copy-Item -LiteralPath $adBlockNoticeFile -Destination (Join-Path $thirdPartyDir 'BRAVE-ADBLOCK-NOTICE.txt') -Force
 Copy-Item -LiteralPath $adBlockLicenseFile -Destination (Join-Path $thirdPartyDir 'MOZILLA-PUBLIC-LICENSE-2.0.txt') -Force

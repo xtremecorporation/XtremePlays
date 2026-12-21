@@ -77,14 +77,21 @@ public sealed class SettingsStore
     public static AppPreferences Normalize(AppPreferences? prefs)
     {
         var r = prefs ?? new AppPreferences();
-        if (r.WindowWidth is < 1180 or > 10000 || double.IsNaN(r.WindowWidth)) r.WindowWidth = 1440;
-        if (r.WindowHeight is < 760 or > 10000 || double.IsNaN(r.WindowHeight)) r.WindowHeight = 900;
+        if (r.WindowWidth is < 900 or > 10000 || double.IsNaN(r.WindowWidth)) r.WindowWidth = 1440;
+        if (r.WindowHeight is < 600 or > 10000 || double.IsNaN(r.WindowHeight)) r.WindowHeight = 900;
         r.LastUrl = NormalizeWebUrl(r.LastUrl) ?? "https://www.youtube.com/";
         r.SelectedMicrophoneIds = NormalizeIds(r.SelectedMicrophoneIds);
         if (r.SelectedMicrophoneIds.Count == 0 && !string.IsNullOrWhiteSpace(r.SelectedMicrophoneId))
             r.SelectedMicrophoneIds.Add(r.SelectedMicrophoneId.Trim());
         if (r.SelectedMicrophoneIds.Count > 0) r.SelectedMicrophoneId = r.SelectedMicrophoneIds[0];
         r.MonitorOutputIds = NormalizeIds(r.MonitorOutputIds);
+        if (string.IsNullOrWhiteSpace(r.ListenOutputDeviceId))
+            r.ListenOutputDeviceId = r.MonitorOutputIds.FirstOrDefault();
+        else
+            r.ListenOutputDeviceId = r.ListenOutputDeviceId.Trim();
+        r.MonitorOutputIds = r.ListenOutputDeviceId is null ? [] : [r.ListenOutputDeviceId];
+        r.BrowserOutputDeviceId = string.IsNullOrWhiteSpace(r.BrowserOutputDeviceId)
+            ? null : r.BrowserOutputDeviceId.Trim();
         r.VoiceVolumePercent = Math.Clamp(r.VoiceVolumePercent, 0, 200);
         r.MusicVolumePercent = Math.Clamp(r.MusicVolumePercent, 0, 200);
         r.MasterVolumePercent = Math.Clamp(r.MasterVolumePercent, 0, 200);
@@ -108,6 +115,12 @@ public sealed class SettingsStore
             .Take(100).ToList();
         r.RecentUrls = (r.RecentUrls ?? []).Select(NormalizeWebUrl).Where(u => u is not null)
             .Select(u => u!).Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList();
+        if (r.PopOutWidth is < 280 or > 4000 || double.IsNaN(r.PopOutWidth)) r.PopOutWidth = 340;
+        if (r.PopOutHeight is < 420 or > 4000 || double.IsNaN(r.PopOutHeight)) r.PopOutHeight = 560;
+        if (r.PopOutLeft is { } popLeft && (double.IsNaN(popLeft) || popLeft < -4000 || popLeft > 10000))
+            r.PopOutLeft = null;
+        if (r.PopOutTop is { } popTop && (double.IsNaN(popTop) || popTop < -4000 || popTop > 10000))
+            r.PopOutTop = null;
         if (string.IsNullOrWhiteSpace(r.VoiceMuteHotkey)) r.VoiceMuteHotkey = "Ctrl+Alt+M";
         if (string.IsNullOrWhiteSpace(r.MusicMuteHotkey)) r.MusicMuteHotkey = "Ctrl+Alt+U";
         return r;

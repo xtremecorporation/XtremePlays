@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Windows;
 using System.Windows.Media;
 
@@ -30,6 +31,8 @@ public sealed class VisualizerControl : FrameworkElement
     /// <summary>Called by the shell on CompositionTarget.Rendering.</summary>
     public void SetLevel(double level, bool playing)
     {
+        // Idle: no repaint churn when silent and bars already flat.
+        if (!playing && level <= 0 && _bars.All(b => b <= 0)) return;
         _level = Math.Clamp(level, 0, 1);
         _playing = playing;
         if (_bars.Length != BarCount) _bars = new double[BarCount];

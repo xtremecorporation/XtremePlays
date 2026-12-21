@@ -8,6 +8,7 @@ namespace XtremePlays.App.Views;
 public partial class ShellWindow
 {
     private bool _seeking;
+    private string? _playerArtworkUrl;
 
     private void UpdateNowPlaying()
     {
@@ -26,16 +27,31 @@ public partial class ShellWindow
         PlayPauseButton.Content = playing ? "⏸" : "▶";
         if (!string.IsNullOrWhiteSpace(_nowPlaying.ArtworkUrl))
         {
-            try
+            // Only reload when the artwork actually changed; this runs
+            // on every play-state/title update.
+            if (_playerArtworkUrl != _nowPlaying.ArtworkUrl)
             {
-                PlayerArtwork.Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(_nowPlaying.ArtworkUrl));
-                PlayerArtwork.Visibility = Visibility.Visible;
-                PlayerLogoFallback.Visibility = Visibility.Collapsed;
+                _playerArtworkUrl = _nowPlaying.ArtworkUrl;
+                try
+                {
+                    PlayerArtwork.Source = DecodeSizedImage(_nowPlaying.ArtworkUrl, 112);
+                    PlayerArtwork.Visibility = Visibility.Visible;
+                    PlayerLogoFallback.Visibility = Visibility.Collapsed;
+                }
+                catch { PlayerArtwork.Visibility = Visibility.Collapsed; PlayerLogoFallback.Visibility = Visibility.Visible; }
             }
-            catch { PlayerArtwork.Visibility = Visibility.Collapsed; PlayerLogoFallback.Visibility = Visibility.Visible; }
         }
-        else { PlayerArtwork.Visibility = Visibility.Collapsed; PlayerLogoFallback.Visibility = Visibility.Visible; }
-        _mini?.SetTrack(_nowPlaying);
+        else
+        {
+            _playerArtworkUrl = null;
+            PlayerArtwork.Visibility = Visibility.Collapsed;
+            PlayerLogoFallback.Visibility = Visibility.Visible;
+        }
+        // Mini pill shows the SFX while one is playing; music display
+        // returns when it ends/stops.
+        _mini?.SetTrack(_sfx.CurrentSound is { } sfx
+            ? new NowPlayingInfo(sfx.Name, "SFX · Soundboard — tap ⏸ to stop", true)
+            : _nowPlaying);
         if (_tray is not null)
             _tray.Text = _nowPlaying.Title.Length > 60 ? _nowPlaying.Title[..60] : _nowPlaying.Title;
     }
@@ -50,19 +66,32 @@ public partial class ShellWindow
         return Math.Clamp(level, 0, 1);
     }
 
+    private long _lastRenderTick;
     private void OnRendering(object? sender, EventArgs e)
     {
         if (!_loaded) return;
+        // ~30 fps is plenty for bars/seek; every-frame UI work steals
+        // cycles from WebView playback on low-end PCs (music lag).
+        var now = Environment.TickCount64;
+        if (now - _lastRenderTick < 33) return;
+        _lastRenderTick = now;
+        // Skip visualizer/seek UI work for windows nobody can see
+        // (main minimized/hidden to tray, mini hidden). Audio and the
+        // keep-alive WebViews are untouched.
+        var mainVisible = IsVisible && WindowState != WindowState.Minimized;
+        var miniVisible = _mini is { IsVisible: true };
+        if (!mainVisible && !miniVisible) return;
         var playing = _downloads.IsPlaying || _browserPlaying || _sfx.HasActiveSounds;
         var level = playing ? CurrentLevel() : 0;
         var sensitivity = _prefs.VisualizerSensitivity / 100.0;
-        foreach (var visualizer in new[] { PlayerVisualizer })
+        if (mainVisible)
         {
-            visualizer.Sensitivity = sensitivity;
-            visualizer.ReduceMotion = _prefs.ReduceMotion;
-            visualizer.SetLevel(level, playing);
+            PlayerVisualizer.Sensitivity = sensitivity;
+            PlayerVisualizer.ReduceMotion = _prefs.ReduceMotion;
+            PlayerVisualizer.SetLevel(level, playing);
         }
-        _mini?.SetLevel(level, playing, sensitivity, _prefs.ReduceMotion);
+        if (miniVisible) _mini!.SetLevel(level, playing, sensitivity, _prefs.ReduceMotion);
+        if (!mainVisible) return;
         // Seek/time for offline playback.
         if (_downloads.CurrentTrack is not null && !_seeking)
         {
@@ -158,6 +187,12 @@ public partial class ShellWindow
         _seeking = false;
     }
 
+    private void SfxVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_loaded || _syncingSfxVolume) return;
+        SetSfxVolumePercent((int)e.NewValue);
+    }
+
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (!_loaded) return;
@@ -199,7 +234,11 @@ public partial class ShellWindow
         if (_mini is null)
         {
             _mini = new MiniPlayerWindow();
-            _mini.PlayPauseRequested += (_, _) => TogglePlayPause();
+            _mini.PlayPauseRequested += (_, _) =>
+            {
+                if (_sfx.HasActiveSounds) { _sfx.StopAll(); UpdateNowPlaying(); }
+                else TogglePlayPause();
+            };
             _mini.NextRequested += (_, _) => StepTrack(+1);
             _mini.PreviousRequested += (_, _) => StepTrack(-1);
             _mini.ExpandRequested += (_, _) => RestoreFromTrayOrMini();
@@ -225,5 +264,6 @@ public partial class ShellWindow
         }
         _mini.SetTrack(_nowPlaying);
         _mini.Show();
+        ApplyCapturePrivacy();
     }
 }

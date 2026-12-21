@@ -26,24 +26,46 @@ public static class AudioEndpointDiscovery
         catch (Exception ex) when (ex is COMException or InvalidOperationException) { return null; }
     }
 
-    /// <summary>Pick a render device the user can actually hear: the default
-    /// multimedia output, unless that is a virtual cable (or the excluded
-    /// call-output device), in which case the first other active non-cable
-    /// render device. Caller owns/disposes the returned device.</summary>
-    public static MMDevice? OpenAudibleRenderDevice(string? excludeId = null)
+    /// <summary>Pick the render device the user listens on. An explicit
+    /// preferred device wins. Otherwise the Windows default output in the
+    /// Console role — the same default browser/WebView music follows, so
+    /// SFX and music come out of the same speaker/headphone — then the
+    /// Multimedia default, then the first other active non-cable device.
+    /// (Before 3.0.4 this used the Multimedia role first, which can point
+    /// at a different device than the browser: music on the sound box,
+    /// SFX in the headphone, with no way to switch.) Never a virtual
+    /// cable. Caller owns/disposes the returned device.</summary>
+    public static MMDevice? OpenListenRenderDevice(string? preferredId = null, string? excludeId = null)
     {
         try
         {
             using var enumerator = new MMDeviceEnumerator();
-            try
+            if (!string.IsNullOrWhiteSpace(preferredId))
             {
-                var def = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                if (!IsVirtualCableName(def.FriendlyName) &&
-                    !string.Equals(def.ID, excludeId, StringComparison.OrdinalIgnoreCase))
-                    return def;
-                def.Dispose();
+                try
+                {
+                    var preferred = enumerator.GetDevice(preferredId);
+                    if (preferred.DataFlow == DataFlow.Render &&
+                        preferred.State == DeviceState.Active &&
+                        !IsVirtualCableName(preferred.FriendlyName) &&
+                        !string.Equals(preferred.ID, excludeId, StringComparison.OrdinalIgnoreCase))
+                        return preferred;
+                    preferred.Dispose();
+                }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
             }
-            catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
+            foreach (var role in new[] { Role.Console, Role.Multimedia })
+            {
+                try
+                {
+                    var def = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, role);
+                    if (!IsVirtualCableName(def.FriendlyName) &&
+                        !string.Equals(def.ID, excludeId, StringComparison.OrdinalIgnoreCase))
+                        return def;
+                    def.Dispose();
+                }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException) { }
+            }
             using var endpoints = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
             foreach (var endpoint in endpoints)
             {
@@ -59,12 +81,19 @@ public static class AudioEndpointDiscovery
         catch (Exception ex) when (ex is COMException or InvalidOperationException) { return null; }
     }
 
-    public static AudioEndpointInfo? ResolveAudibleRenderEndpoint(string? excludeId = null)
+    public static MMDevice? OpenAudibleRenderDevice(string? excludeId = null) =>
+        OpenListenRenderDevice(null, excludeId);
+
+    public static AudioEndpointInfo? ResolveListenRenderEndpoint(
+        string? preferredId = null, string? excludeId = null)
     {
-        using var device = OpenAudibleRenderDevice(excludeId);
+        using var device = OpenListenRenderDevice(preferredId, excludeId);
         return device is null ? null
             : new AudioEndpointInfo(device.ID, device.FriendlyName, "Render", device.State.ToString());
     }
+
+    public static AudioEndpointInfo? ResolveAudibleRenderEndpoint(string? excludeId = null) =>
+        ResolveListenRenderEndpoint(null, excludeId);
 
     internal static bool IsVirtualCableName(string name) =>
         name.Contains("virtual", StringComparison.OrdinalIgnoreCase) ||

@@ -33,6 +33,28 @@ public partial class ShellWindow
             Toggle(_prefs.AdBlockingEnabled, v => _ = SetAdBlockingAsync(v))));
         SettingsContent.Children.Add(Card(panel));
 
+        var recording = new StackPanel();
+        recording.Children.Add(Text("Recording", "CardTitle"));
+        recording.Children.Add(SettingRow(
+            "Hide from screen recording / screen share",
+            "The SFX pop-out and mini player stay visible to you but are hidden from " +
+            "OBS, screen share and most recorders. The main window stays visible. " +
+            "Needs Windows 10 version 2004 or newer; some capture methods may still see them.",
+            Toggle(_prefs.HideFromRecording, v =>
+            {
+                _prefs.HideFromRecording = v;
+                var applied = ApplyCapturePrivacy();
+                QueueSave();
+                if (v && !applied)
+                    ShowToast("This Windows version cannot hide windows from capture " +
+                              "(needs Windows 10 version 2004 or newer).");
+                else
+                    ShowToast(v
+                        ? "Pop-out and mini player are now hidden from screen recording / share."
+                        : "Pop-out and mini player are visible in recordings again.");
+            })));
+        SettingsContent.Children.Add(Card(recording));
+
         var hotkeys = new StackPanel();
         hotkeys.Children.Add(Text("Hotkeys", "CardTitle"));
         hotkeys.Children.Add(Text("Click a hotkey, then press a new combination with Ctrl or Alt. Esc cancels; a conflict keeps the old binding.", "CaptionText"));
@@ -194,6 +216,10 @@ public partial class ShellWindow
                 _prefs = new AppPreferences { Bookmarks = bookmarks };
                 ThemeService.Apply(_prefs);
                 Topmost = false;
+                ApplyCapturePrivacy();
+                InvalidateSfxPanelCache();
+                _sfxPopOut?.RefreshSounds();
+                _sfxPopOut?.RefreshVolume();
                 RegisterHotkeys();
                 QueueSave();
                 BuildNavigation();
@@ -208,7 +234,7 @@ public partial class ShellWindow
         var panel = new StackPanel();
         panel.Children.Add(Text("Updates", "CardTitle"));
         panel.Children.Add(Text(
-            $"Current version 3.0.3. {_updateStatus}" +
+            $"Current version 3.0.4. {_updateStatus}" +
             (AppPaths.IsPortable ? " Portable mode never self-updates — download Full Setup for a new version." : string.Empty)));
         var actions = Row(Btn("Check for updates", () => _ = CheckForUpdatesAsync(quiet: false), "PrimaryButton"));
         if (_pendingUpdate is not null)
@@ -322,8 +348,8 @@ public partial class ShellWindow
             Background = Brushes.White, VerticalAlignment = VerticalAlignment.Center,
             Child = new Image
             {
-                Source = new System.Windows.Media.Imaging.BitmapImage(
-                    new Uri("pack://application:,,,/Assets/BrandLogo.png")),
+                // 512px source shown at 56px: decode near display size.
+                Source = DecodeSizedImage("pack://application:,,,/Assets/BrandLogo.png", 128),
                 Margin = new Thickness(4), Stretch = Stretch.Uniform
             }
         });
@@ -333,7 +359,7 @@ public partial class ShellWindow
         };
         heroText.Children.Add(Crisp("X-TREME PLAY'S", 22, FontWeights.ExtraBold,
             Brushes.White, new Thickness(0)));
-        heroText.Children.Add(Crisp("Your Music. Your Space. Your Play.  ·  Version 3.0.3",
+        heroText.Children.Add(Crisp("Your Music. Your Space. Your Play.  ·  Version 3.0.4",
             13, FontWeights.SemiBold, Brushes.White, new Thickness(0, 3, 0, 0)));
         heroRow.Children.Add(heroText);
         hero.Child = heroRow;

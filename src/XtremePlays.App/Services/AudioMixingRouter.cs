@@ -31,6 +31,7 @@ public sealed class AudioMixingRouter : IDisposable
     private readonly List<Mixer> _mixers = [];
     private readonly List<MMDevice> _devices = [];
     private readonly List<WasapiRecorder> _micRecorders = [];
+    private readonly List<RnNoiseService> _rnNoiseSessions = [];
     private readonly List<WasapiPlayer> _players = [];
     private MMDeviceEnumerator? _enumerator;
     private WasapiRecorder? _browserRecorder;
@@ -98,25 +99,50 @@ public sealed class AudioMixingRouter : IDisposable
                 _musicBuffers.Add(new FloatBuffer(SampleRate * Channels));
             }
 
+            // AI noise reduction is RNNoise (one session per mic). The mix
+            // format is already 48 kHz stereo float, matching RNNoise's
+            // 48 kHz mono frames after downmix — no resampling. If
+            // rnnoise.dll is unavailable, a silent internal safety fallback
+            // (high-pass + minimal gate) keeps sharing working; it is not a
+            // user-facing option. Gain order is unchanged: mic -> noise
+            // reduction -> voice gain -> master -> limiter (in Mixer).
+            var rnNoiseAvailable = noiseReduction && RnNoiseService.IsAvailable;
             foreach (var mic in micDevices)
             {
                 var recorder = new WasapiRecorderBuilder()
                     .WithDevice(mic).WithFormat(MixFormat).WithBufferLength(50).Build();
                 var callVoice = _voiceBuffers[0]; // voice: cable only
-                var denoiser = new VoiceDenoiser();
+                var rnNoise = rnNoiseAvailable ? RnNoiseService.TryCreate() : null;
+                if (rnNoise is not null) _rnNoiseSessions.Add(rnNoise);
+                var fallback = rnNoise is null && noiseReduction ? new MicFallbackGate() : null;
                 var scratch = new float[SampleRate * Channels / 10];
+                var denoised = new float[scratch.Length + RnNoiseService.FrameSize * Channels];
                 recorder.DataAvailable += (buffer, _, _, _) =>
                 {
                     var samples = MemoryMarshal.Cast<byte, float>(buffer);
-                    if (!noiseReduction) { callVoice.Write(samples); return; }
-                    var n = Math.Min(samples.Length, scratch.Length);
-                    samples[..n].CopyTo(scratch);
-                    denoiser.Process(scratch.AsSpan(0, n));
-                    callVoice.Write(scratch.AsSpan(0, n));
+                    if (rnNoise is null && fallback is null) { callVoice.Write(samples); return; }
+                    for (var offset = 0; offset < samples.Length; offset += scratch.Length)
+                    {
+                        var chunk = samples.Slice(offset, Math.Min(scratch.Length, samples.Length - offset));
+                        if (rnNoise is not null)
+                        {
+                            var written = rnNoise.ProcessStereo(chunk, denoised);
+                            if (written > 0) callVoice.Write(denoised.AsSpan(0, written));
+                        }
+                        else
+                        {
+                            chunk.CopyTo(scratch);
+                            fallback!.Process(scratch.AsSpan(0, chunk.Length));
+                            callVoice.Write(scratch.AsSpan(0, chunk.Length));
+                        }
+                    }
                 };
                 recorder.RecordingStopped += (_, e) => ReportFault("Microphone", e.Exception);
                 _micRecorders.Add(recorder);
             }
+            var noiseEngine = !noiseReduction ? "off"
+                : _rnNoiseSessions.Count > 0 ? "rnnoise"
+                : "fallback-highpass-gate (rnnoise.dll unavailable)";
 
             // Browser music capture: ONLY the WebView2 browser process tree.
             // Never our own process — including it captures our monitor and
@@ -164,7 +190,7 @@ public sealed class AudioMixingRouter : IDisposable
                 try { PullLocalSources(SampleRate * Channels / 100, _musicTargets); } catch { }
             }, null, 0, 10);
             IsRunning = true;
-            CrashLog.Step("Audio sharing started");
+            CrashLog.Step($"Audio sharing started; noiseReduction engine={noiseEngine}");
         }
         catch { Stop(); throw; }
     }
@@ -230,6 +256,8 @@ public sealed class AudioMixingRouter : IDisposable
         try { _browserRecorder?.StopRecording(); } catch { }
         foreach (var p in _players) try { p.Stop(); } catch { }
         foreach (var r in _micRecorders) TryDispose(r);
+        foreach (var s in _rnNoiseSessions) TryDispose(s);
+        _rnNoiseSessions.Clear();
         TryDispose(_browserRecorder);
         foreach (var p in _players) TryDispose(p);
         foreach (var d in _devices) TryDispose(d);
@@ -252,27 +280,32 @@ public sealed class AudioMixingRouter : IDisposable
         return Math.Sign(sample) * limited;
     }
 
-    /// <summary>Managed voice cleanup (zero-cost, no native DLL): 80 Hz
-    /// high-pass removes rumble/fan hum, adaptive noise gate fades steady
-    /// background noise between speech. Not Krisp/RNNoise-grade AI, but
-    /// removes constant fan/room noise. Audio-thread safe, no allocation.</summary>
-    private sealed class VoiceDenoiser
+    /// <summary>Silent safety fallback ONLY, used when the user enabled AI
+    /// noise reduction but rnnoise.dll failed to load — sharing must never
+    /// break. Not a user-facing system or option: 120 Hz high-pass plus a
+    /// minimal fixed-threshold gate. The old adaptive expander was removed
+    /// in 3.0.4; RNNoise is the noise-reduction engine.
+    /// Audio-thread safe, no allocation.</summary>
+    private sealed class MicFallbackGate
     {
-        private float _hpL, _hpR, _inL, _inR, _env, _floor = 0.004f, _gain = 1f;
+        private float _hpL, _hpR, _inL, _inR;
+        private float _env;
+        private float _gain = 1f;
+
         public void Process(Span<float> s)
         {
             for (var i = 0; i + 1 < s.Length; i += 2)
             {
-                // one-pole high-pass ~80Hz @48k
-                _hpL = 0.989f * (_hpL + s[i] - _inL); _inL = s[i];
-                _hpR = 0.989f * (_hpR + s[i + 1] - _inR); _inR = s[i + 1];
+                // one-pole high-pass ~120 Hz @48k (rumble/fan hum)
+                _hpL = 0.984f * (_hpL + s[i] - _inL); _inL = s[i];
+                _hpR = 0.984f * (_hpR + s[i + 1] - _inR); _inR = s[i + 1];
                 var level = Math.Max(Math.Abs(_hpL), Math.Abs(_hpR));
-                _env = Math.Max(level, _env * 0.9995f);
-                if (_env < _floor * 2f) _floor = _floor * 0.999f + _env * 0.001f;
-                var threshold = Math.Max(0.012f, _floor * 3.5f);
-                var target = _env > threshold ? 1f : 0.12f;
-                _gain += (target - _gain) * (target > _gain ? 0.02f : 0.0008f);
-                s[i] = _hpL * _gain; s[i + 1] = _hpR * _gain;
+                _env = level > _env ? _env + (level - _env) * 0.25f
+                                     : _env + (level - _env) * 0.00035f;
+                var target = _env > 0.008f ? 1f : 0.05f; // closed: about -26 dB
+                _gain += (target - _gain) * (target > _gain ? 0.006f : 0.00025f);
+                s[i] = _hpL * _gain;
+                s[i + 1] = _hpR * _gain;
             }
         }
     }

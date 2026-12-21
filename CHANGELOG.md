@@ -1,5 +1,55 @@
 # Changelog
 
+## 3.0.4
+
+- New "Hearing" section in Audio Studio with two independent output
+  selectors: Sound Effects output and Browser Music output. Each can be
+  System default (Windows) or any speaker/headphone — same device or
+  different devices, your choice, remembered. SFX output applies
+  immediately; browser music is routed in-page (setSinkId) and applies to
+  open services, or when a service next opens.
+- SFX and music now come out of the same device by default: System
+  default follows the same Windows output browser music uses, instead of
+  a different default that could send music to the sound box and SFX to
+  the headphone with no way to switch. The SFX board shows the current
+  output device; tapping it opens Audio Studio.
+- SFX toggle: clicking the SFX that is already playing stops it.
+  Clicking a different one still stops the previous and plays the new.
+- The floating mini player shows the playing SFX (name + visualizer);
+  its pause button stops the SFX, then the music display returns.
+- AI noise reduction: the old noise reduction is replaced by RNNoise
+  AI noise reduction — Krisp-like voice cleanup that runs locally in
+  the app, free and open-source, with one AI toggle. Fan/room noise
+  is removed from your voice before it reaches the call; no cloud, no
+  subscription.
+- Bottom player bar: Music and SFX volume sliders are now the same size,
+  aligned, both always visible.
+- Music lag fixes: the active service no longer drops to low-memory
+  mode when you open another section, hidden services are not
+  background-throttled by Chromium, and visualizer/UI updates are
+  throttled so they do not steal cycles from playback.
+- The app window can now be made much smaller (down to 900x600): the
+  sidebar collapses to an icon rail and the player bar adapts instead of
+  clipping.
+- SFX Pop Out: the SFX board now has a "Pop out" button that opens a
+  small floating overlay (search, category chips, pads, favourites,
+  SFX volume, stop all). It stays on top while you play or talk — the
+  main window can be minimized and the overlay stays. Drag it by its
+  header, resize it from any edge, pin/unpin always-on-top; size,
+  position and pin are remembered. Playing state and volume stay in
+  sync with the main board both ways.
+- Hide from screen recording / screen share (Settings → Recording):
+  the SFX pop-out and mini player stay visible to you but are hidden
+  from OBS, screen share and most recorders. The main window stays
+  visible. Needs Windows 10 version 2004 or newer; some capture
+  methods may still see them.
+- Performance: plugin catalog, avatar sync and update checks now run
+  after the first screen is up instead of competing with startup; the
+  SFX board reuses its built pads when nothing changed (favourite and
+  play-state updates no longer rebuild the whole board); artwork and
+  logos decode near their display size; visualizer/browser polling
+  pause for windows nobody can see.
+
 ## 3.0.3
 
 - Audio sharing feedback fix: your voice no longer repeats or echoes back

@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.3/XtremePlays-3.0.3-Full-Setup.exe"><img src="https://img.shields.io/badge/⬇%20Download%20for%20Windows-Full%20Setup%203.0.3-orange?style=for-the-badge" alt="Download for Windows — Full Setup 3.0.3" /></a>
+  <a href="https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.4/XtremePlays-3.0.4-Full-Setup.exe"><img src="https://img.shields.io/badge/⬇%20Download%20for%20Windows-Full%20Setup%203.0.4-orange?style=for-the-badge" alt="Download for Windows — Full Setup 3.0.4" /></a>
 </p>
 
 <p align="center">
@@ -84,9 +84,9 @@ you get one minimal, professional app where:
 - A floating **mini player** with the song name and a real audio visualizer stays
   on top while you work, study or game.
 
-Version **3.0.3 (Aurora Stage)** is a brand-new app: a new frontend and a
+Version **3.0.4 (Aurora Stage)** is a brand-new app: a new frontend and a
 rewritten backend, with the 2.x features carried over and the known problems
-fixed. If you already have an older version installed, it updates to 3.0.3
+fixed. If you already have an older version installed, it updates to 3.0.4
 automatically through the built-in updater.
 
 > **Honest by design:** playback and sign-in always happen on each service's own
@@ -170,8 +170,7 @@ and background music keeps playing.
   sources, **Master / Music / Voice / Soundboard** level sliders, output
   selection, and a **Monitor** option so you can hear the shared music in your
   own headphones (your voice is not sent to the monitor, so there is no echo).
-- Built-in **noise reduction** (high-pass filter + adaptive noise gate) for a
-  cleaner voice.
+- Built-in **AI noise reduction** (RNNoise) for a cleaner voice.
 - **Quick Mute** in the sidebar: animated **Music** and **Voice** mute buttons
   you can hit instantly without opening Audio Studio — perfect mid-call.
 
@@ -231,8 +230,8 @@ catalog** before it is installed. Highlights:
 
 ### Step by step
 
-1. Download **[XtremePlays-3.0.3-Full-Setup.exe](https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.3/XtremePlays-3.0.3-Full-Setup.exe)**
-   from the [v3.0.3 release](https://github.com/xtremecorporation/XtremePlays/releases/tag/v3.0.3)
+1. Download **[XtremePlays-3.0.4-Full-Setup.exe](https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.4/XtremePlays-3.0.4-Full-Setup.exe)**
+   from the [v3.0.4 release](https://github.com/xtremecorporation/XtremePlays/releases/tag/v3.0.4)
    (or grab the newest version from
    [Latest release](https://github.com/xtremecorporation/XtremePlays/releases/latest)).
 2. Double-click the downloaded file.
@@ -332,7 +331,7 @@ The control room for sharing audio:
    (see the guide below).
 4. **Monitor** (optional): hear the shared music in your own speaker/headphone.
    Your voice is not sent to the monitor, so there is no feedback loop.
-5. Toggle **noise reduction** for a cleaner voice.
+5. Toggle **AI noise reduction** for a cleaner voice.
 6. Press **Start sharing**. Capture starts only when you press Start — nothing
    is recorded or uploaded, ever.
 
@@ -499,7 +498,7 @@ Your choices are saved and restored on every launch, including across updates
   **Install and restart** or **Install later**.
 - **Manual:** use the update check in Settings/About any time; it shows clear
   status and progress.
-- **From 2.x:** older installed versions update to 3.0.3 through the same
+- **From 2.x:** older installed versions update to 3.0.4 through the same
   mechanism. (Very old builds checked through the GitHub API once; after that
   first update, the unlimited path takes over forever.)
 - **Portable builds** never self-update — download the new release manually.

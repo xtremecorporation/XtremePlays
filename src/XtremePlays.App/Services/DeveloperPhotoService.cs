@@ -29,7 +29,7 @@ public static class DeveloperPhotoService
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.3 (+https://xtcorp.pro.bd)");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("XtremePlays/3.0.4 (+https://xtcorp.pro.bd)");
         client.DefaultRequestHeaders.Accept.ParseAdd("image/jpeg, image/png, image/webp, image/*;q=0.8");
         return client;
     }
@@ -62,6 +62,9 @@ public static class DeveloperPhotoService
             var image = new BitmapImage();
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
+            // Shown at 64px in About; decode near display size
+            // (the bundled/cached file itself stays full resolution).
+            image.DecodePixelWidth = 192;
             image.UriSource = new Uri("pack://application:,,,/Assets/DeveloperAvatar.jpg");
             image.EndInit();
             image.Freeze();
@@ -179,6 +182,7 @@ public static class DeveloperPhotoService
             var image = new BitmapImage();
             image.BeginInit();
             image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = 192;
             image.StreamSource = stream;
             image.EndInit();
             if (image.PixelWidth <= 0 || image.PixelHeight <= 0) return null;

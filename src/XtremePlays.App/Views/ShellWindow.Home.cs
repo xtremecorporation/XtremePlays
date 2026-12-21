@@ -179,7 +179,7 @@ public partial class ShellWindow
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
         var heroText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        heroText.Children.Add(SmallChip("NEW IN 3.0.3 · AURORA STAGE", gradient: true));
+        heroText.Children.Add(SmallChip("NEW IN 3.0.4 · AURORA STAGE", gradient: true));
         heroText.Children.Add(new TextBlock
         {
             Text = "Your Music. Your Space. Your Play.", FontSize = 28, FontWeight = FontWeights.ExtraBold,
@@ -473,7 +473,7 @@ public partial class ShellWindow
             {
                 tile.Child = new Image
                 {
-                    Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(track.ArtworkUrl)),
+                    Source = DecodeSizedImage(track.ArtworkUrl, 96),
                     Stretch = Stretch.UniformToFill
                 };
             }

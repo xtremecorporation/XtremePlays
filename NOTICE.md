@@ -1,4 +1,4 @@
-# Third-party notices — X-TREME PLAY'S 3.0.3
+# Third-party notices — X-TREME PLAY'S 3.0.4
 
 X-TREME PLAY'S itself is MIT-licensed (see `LICENSE`). The components below
 keep their own licenses; this file is the credit record, and the same
@@ -50,3 +50,13 @@ notices ship in the app's About screen and the installer's ThirdParty folder.
 - YouTube, YouTube Music, Spotify, SoundCloud and Bandcamp are used only
   through their official web pages in the embedded browser. No scraping,
   no undocumented endpoints.
+
+## AI noise reduction
+
+- **RNNoise** — Xiph.Org Foundation, Mozilla, Jean-Marc Valin and
+  contributors. BSD-3-Clause. Recurrent-neural-network noise suppression
+  powering the app's AI noise reduction for microphone sharing. Built in CI
+  from pinned upstream xiph/rnnoise v0.2 and shipped as `rnnoise.dll`
+  beside the app (license text in `ThirdParty/RNNOISE-COPYING.txt` when
+  included). If the DLL is absent, sharing still works with a silent
+  internal safety fallback.

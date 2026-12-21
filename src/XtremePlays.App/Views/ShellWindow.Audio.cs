@@ -59,6 +59,16 @@ public partial class ShellWindow
         if (_prefs.SelectedAudioOutputId is not null &&
             outputs.FirstOrDefault(o => o.Id == _prefs.SelectedAudioOutputId) is { IsVirtualCable: false })
             _prefs.SelectedAudioOutputId = cable?.Id;
+        // Listen device must be a real speaker/headphone that still exists.
+        if (_prefs.ListenOutputDeviceId is not null &&
+            outputs.FirstOrDefault(o => o.Id == _prefs.ListenOutputDeviceId) is not { IsVirtualCable: false })
+        {
+            _prefs.ListenOutputDeviceId = null;
+            _prefs.MonitorOutputIds = [];
+        }
+        if (_prefs.BrowserOutputDeviceId is not null &&
+            outputs.FirstOrDefault(o => o.Id == _prefs.BrowserOutputDeviceId) is not { IsVirtualCable: false })
+            _prefs.BrowserOutputDeviceId = null;
 
         // Sources — one small microphone dropdown; browser + soundboard automatic
         var sources = new StackPanel();
@@ -76,8 +86,8 @@ public partial class ShellWindow
         var sfxChip = Chip("AUTO", gradient: false);
         sfxChip.Margin = new Thickness(0);
         sources.Children.Add(CompactSettingRow("Soundboard", "Automatic — SFX and Downloads join the mix.", sfxChip));
-        sources.Children.Add(CompactSettingRow("Noise reduction",
-            "Removes fan/room noise from your voice. Applies when sharing starts.",
+        sources.Children.Add(CompactSettingRow("AI noise reduction",
+            "RNNoise AI removes fan/room noise from your voice. Applies when sharing starts.",
             Toggle(_prefs.NoiseReductionEnabled, v => { _prefs.NoiseReductionEnabled = v; QueueSave(); })));
         AudioContent.Children.Add(CompactCard(sources));
 
@@ -95,7 +105,52 @@ public partial class ShellWindow
         levels.Children.Add(new VisualizerControl { BarCount = 28, Height = 24, Margin = new Thickness(0, 4, 0, 0) });
         AudioContent.Children.Add(CompactCard(levels));
 
-        // Output + Monitor dropdowns
+        // Hearing — two independent output selectors. SFX and browser
+        // music can play on the same device or different ones.
+        var hearing = new StackPanel();
+        hearing.Children.Add(SectionTitle("Hearing"));
+        var realOutputs = outputs.Where(o => !o.IsVirtualCable).ToList();
+        hearing.Children.Add(CaptionLabel("Sound Effects output"));
+        var sfxItems = new List<(string, string)> { ("", "System default (Windows)") };
+        sfxItems.AddRange(realOutputs.Select(o => (o.Id, o.Name)));
+        hearing.Children.Add(ThemedDropdown(sfxItems,
+            _prefs.ListenOutputDeviceId ?? "", "System default (Windows)", true,
+            id =>
+            {
+                _prefs.ListenOutputDeviceId = id.Length > 0 ? id : null;
+                _prefs.MonitorOutputIds = id.Length > 0 ? [id] : [];
+                QueueSave();
+                _localMonitor.PreferredDeviceId = _prefs.ListenOutputDeviceId;
+                var name = sfxItems.FirstOrDefault(i => i.Item1 == id).Item2 ?? "System default";
+                if (!_sharing)
+                {
+                    _localMonitor.Restart();
+                    if (!_localMonitor.IsRunning) _localMonitor.Start();
+                    ShowToast($"Sound Effects output: {name}");
+                }
+                else ShowToast($"Sound Effects output: {name}. Sharing monitor switches next time sharing starts.");
+                CrashLog.Step($"SFX output selected '{name}' sharing={_sharing}");
+            }));
+        hearing.Children.Add(CaptionLabel("Browser Music output"));
+        var browserItems = new List<(string, string)> { ("", "System default (Windows)") };
+        browserItems.AddRange(realOutputs.Select(o => (o.Id, o.Name)));
+        hearing.Children.Add(ThemedDropdown(browserItems,
+            _prefs.BrowserOutputDeviceId ?? "", "System default (Windows)", true,
+            id =>
+            {
+                _prefs.BrowserOutputDeviceId = id.Length > 0 ? id : null;
+                QueueSave();
+                var name = id.Length > 0
+                    ? realOutputs.FirstOrDefault(o => o.Id == id)?.Name : null;
+                _ = ApplyBrowserOutputAsync(name, toast: true);
+                CrashLog.Step($"Browser music output selected '{name ?? "System default"}'");
+            }));
+        hearing.Children.Add(CompactSettingRow("Monitor while sharing",
+            "Hear the music and SFX yourself on the Sound Effects output while sharing. Your voice is excluded, so no feedback.",
+            Toggle(_prefs.MonitorEnabled, v => { _prefs.MonitorEnabled = v; QueueSave(); })));
+        AudioContent.Children.Add(CompactCard(hearing));
+
+        // Output — call cable
         var output = new StackPanel();
         output.Children.Add(SectionTitle("Output"));
         output.Children.Add(CaptionLabel("Call output (virtual cable)"));
@@ -106,18 +161,6 @@ public partial class ShellWindow
             id => { _prefs.SelectedAudioOutputId = id; QueueSave(); }));
         if (cable is null)
             output.Children.Add(CaptionLabel("VB-CABLE not detected. Install it with Full Setup, then refresh devices."));
-        output.Children.Add(CaptionLabel("Monitor — hear the music yourself (voice excluded, no feedback)"));
-        var monitorItems = new List<(string, string)> { ("", "Off") };
-        monitorItems.AddRange(outputs.Where(o => !o.IsVirtualCable).Select(o => (o.Id, o.Name)));
-        output.Children.Add(ThemedDropdown(monitorItems,
-            _prefs.MonitorEnabled ? _prefs.MonitorOutputIds.FirstOrDefault() ?? "" : "",
-            "Off", !_sharing,
-            id =>
-            {
-                _prefs.MonitorEnabled = id.Length > 0;
-                _prefs.MonitorOutputIds = id.Length > 0 ? [id] : [];
-                QueueSave();
-            }));
         output.Children.Add(CompactSettingRow("Quick mute voice",
             $"Hotkey {_prefs.VoiceMuteHotkey}. Music hotkey {_prefs.MusicMuteHotkey}. Rebind in Settings.",
             Toggle(_voiceMuted, v => SetVoiceMuted(v))));
@@ -772,15 +815,15 @@ public partial class ShellWindow
             _localMonitor.Stop(); // one consumer pulls local sources at a time
             // Monitor on but nothing selected: hear yourself on the real
             // default output instead of silence (SFX/music stay audible).
-            var monitorIds = _prefs.MonitorEnabled ? _prefs.MonitorOutputIds : [];
-            if (_prefs.MonitorEnabled && monitorIds.Count == 0)
+            var monitorIds = new List<string>();
+            if (_prefs.MonitorEnabled)
             {
-                var audible = AudioEndpointDiscovery.ResolveAudibleRenderEndpoint(
-                    _prefs.SelectedAudioOutputId);
-                if (audible is not null)
+                var listen = AudioEndpointDiscovery.ResolveListenRenderEndpoint(
+                    _prefs.ListenOutputDeviceId, _prefs.SelectedAudioOutputId);
+                if (listen is not null)
                 {
-                    monitorIds = [audible.Id];
-                    CrashLog.Step($"Sharing monitor auto-selected '{audible.Name}'");
+                    monitorIds = [listen.Id];
+                    CrashLog.Step($"Sharing monitor on '{listen.Name}'");
                 }
             }
             await _router.StartAsync(

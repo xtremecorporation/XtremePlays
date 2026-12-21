@@ -67,13 +67,25 @@ public partial class ShellWindow : Window
         PreviewKeyDown += OnPreviewKeyDown;
         _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); ToastBorder.Visibility = Visibility.Collapsed; };
         _saveTimer.Tick += async (_, _) => { _saveTimer.Stop(); await SavePreferencesAsync(); };
-        _pollTimer.Tick += async (_, _) => await PollBrowserStateAsync();
+        _pollTimer.Tick += async (_, _) =>
+        {
+            // Nothing on screen needs browser state while both the main
+            // window and mini player are hidden (tray): skip the
+            // WebView script round-trip; the next visible tick catches up.
+            if (!IsVisible && _mini is not { IsVisible: true }) return;
+            await PollBrowserStateAsync();
+        };
         GlobalSearchBox.TextChanged += (_, _) =>
             GlobalSearchHint.Visibility = GlobalSearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         _downloads.PlaybackStateChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNowPlaying);
         _downloads.TrackChanged += (_, _) => Dispatcher.BeginInvoke(() => { UpdateNowPlaying(); RefreshDownloadsBadge(); });
         _downloads.LibraryChanged += (_, _) => Dispatcher.BeginInvoke(RefreshDownloadsBadge);
-        _sfx.LibraryChanged += (_, _) => Dispatcher.BeginInvoke(() => { if (_currentPanel == "sfx") BuildSfxPanel(); });
+        _sfx.LibraryChanged += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            if (_currentPanel == "sfx") BuildSfxPanel();
+            _sfxPopOut?.RefreshSounds();
+        });
+        _sfx.PlaybackStateChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNowPlaying);
         _adBlock.BlockedCountChanged += (_, _) => Dispatcher.BeginInvoke(UpdateAdBlockChip);
         _router.Faulted += (_, message) => Dispatcher.BeginInvoke(() =>
         {
@@ -99,12 +111,14 @@ public partial class ShellWindow : Window
         }
         Topmost = _prefs.AlwaysOnTop;
         VolumeSlider.Value = _prefs.PlayerVolumePercent;
+        SfxVolumeSlider.Value = _prefs.SfxVolumePercent;
         _downloads.Volume = _prefs.PlayerVolumePercent / 100f;
         _sfx.Volume = _prefs.SfxVolumePercent / 100f;
         RemoteServicesService.LoadCachedOrBundled();
         try { BuildNavigation(); } catch (Exception ex) { CrashLog.Write("BuildNavigation", ex); }
         try { BuildHomePanel(); } catch (Exception ex) { CrashLog.Write("BuildHomePanel", ex); }
         ShowPanel("home");
+        _localMonitor.PreferredDeviceId = _prefs.ListenOutputDeviceId;
         _localMonitor.Start();
         SetupTray();
         _hotkeys.Attach(this);
@@ -114,6 +128,8 @@ public partial class ShellWindow : Window
             _deviceWatcher = new AudioDeviceWatcher();
             _deviceWatcher.Changed += (_, _) => Dispatcher.BeginInvoke(() =>
             {
+                InvalidateSfxPanelCache();
+                if (_currentPanel == "sfx") BuildSfxPanel();
                 if (_currentPanel == "audio" && !_sharing) BuildAudioPanel();
                 if (_sharing) ShowToast("Audio devices changed. If sharing sounds wrong, stop and start it again.");
             });
@@ -132,13 +148,54 @@ public partial class ShellWindow : Window
             ShowMini();
         }
         RefreshSidebarMutes();
-        _ = SyncRemoteServicesAsync();
-        _ = SyncAvatarAsync();
-        _ = LoadPluginCatalogAsync(autoUpdate: true);
-        _ = EnableAdBlockIfWantedAsync();
-        _ = CheckForUpdatesAsync(quiet: true);
+        ScheduleDeferredStartup();
         StartAuroraDrift();
         CrashLog.Step("Shell ready");
+    }
+
+    /// <summary>Non-essential startup work runs after the first render,
+    /// staggered so network/disk jobs do not compete with first paint
+    /// or each other on low-end PCs. Order: adblock + remote services
+    /// at dispatcher idle (needed soonest), then plugin catalog /
+    /// auto-update, avatar sync and the update check seconds later.
+    /// Audio device scanning was already lazy (first Audio Studio
+    /// open) and stays that way.</summary>
+    private void ScheduleDeferredStartup()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            _ = SyncRemoteServicesAsync();
+            _ = EnableAdBlockIfWantedAsync();
+        }, DispatcherPriority.ApplicationIdle);
+        _ = DeferredStartupJobsAsync();
+    }
+
+    private async Task DeferredStartupJobsAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+        if (_closingForReal) return;
+        await LoadPluginCatalogAsync(autoUpdate: true);
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+        if (_closingForReal) return;
+        await SyncAvatarAsync();
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        if (_closingForReal) return;
+        await CheckForUpdatesAsync(quiet: true);
+    }
+
+    /// <summary>Apply the Hide-from-recording preference to the two
+    /// overlay windows (SFX pop-out + mini player). Called when either
+    /// window opens and live when the Settings toggle changes.
+    /// Returns false if an open window could not be hidden (old
+    /// Windows), so the toggle can say so honestly.</summary>
+    private bool ApplyCapturePrivacy()
+    {
+        var ok = true;
+        if (_sfxPopOut is not null)
+            ok &= WindowCapturePrivacy.Apply(_sfxPopOut, _prefs.HideFromRecording);
+        if (_mini is not null)
+            ok &= WindowCapturePrivacy.Apply(_mini, _prefs.HideFromRecording);
+        return ok;
     }
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -165,6 +222,7 @@ public partial class ShellWindow : Window
         _hotkeys.Dispose();
         _deviceWatcher?.Dispose();
         _tray?.Dispose();
+        _sfxPopOut?.Close();
         _mini?.Close();
         CrashLog.Step("Shell closed");
     }
@@ -185,15 +243,24 @@ public partial class ShellWindow : Window
 
     private void ApplyResponsiveLayout()
     {
-        // Anti-cramped rule: collapse columns, never shrink fonts/items.
-        // (Sidebar icon-rail collapse is handled by hiding labels under 1100.)
+        // Small-window support (down to 900x600): sidebar becomes an icon
+        // rail, player title narrows, visualizer hides — content never
+        // clips and fonts/items never shrink.
+        var narrow = ActualWidth < 1020;
+        SidebarColumn.Width = new GridLength(narrow ? 76 : 216);
+        PlayerTitleColumn.Width = new GridLength(ActualWidth < 1100 ? 140 : 210);
+        PlayerVisualizer.Visibility = ActualWidth < 1000
+            ? Visibility.Collapsed : Visibility.Visible;
         foreach (var (key, button) in _navButtons)
         {
             if (button.Content is StackPanel row && row.Children.Count > 1 &&
                 row.Children[1] is TextBlock label)
-                label.Visibility = ActualWidth < 980 ? Visibility.Collapsed : Visibility.Visible;
+                label.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
             _ = key;
         }
+        foreach (var child in NavPanel.Children)
+            if (child is TextBlock group)
+                group.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void StartAuroraDrift() { /* corner glows removed: theme is full-app */ }
@@ -337,7 +404,7 @@ public partial class ShellWindow : Window
         ["plugins"] = ("Plugins & AdBlock", "Curated, checksum-verified"),
         ["appearance"] = ("Appearance", "12 palettes, glass and glow — live"),
         ["settings"] = ("Settings", "App behaviour and data"),
-        ["about"] = ("About", "X-TREME PLAY'S 3.0.3 · Aurora Stage"),
+        ["about"] = ("About", "X-TREME PLAY'S 3.0.4 · Aurora Stage"),
     };
 
     private void ShowPanel(string key)
@@ -626,6 +693,19 @@ public partial class ShellWindow : Window
                 CrashLog.Step("Developer photo sync: About photo swapped to fresh website photo");
             }
         });
+    }
+
+    /// <summary>Bitmap decoded near its display size (about 2x for
+    /// high-DPI) instead of full resolution — artwork/logo sources are
+    /// often 512px+ shown in 40–56px tiles.</summary>
+    internal static System.Windows.Media.Imaging.BitmapImage DecodeSizedImage(string uri, int decodePixelWidth)
+    {
+        var image = new System.Windows.Media.Imaging.BitmapImage();
+        image.BeginInit();
+        image.UriSource = new Uri(uri);
+        image.DecodePixelWidth = decodePixelWidth;
+        image.EndInit();
+        return image;
     }
 
     internal static void OpenExternal(string url)

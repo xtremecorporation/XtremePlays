@@ -11,6 +11,7 @@ namespace XtremePlays.App.Views;
 public partial class MiniPlayerWindow : Window
 {
     private Storyboard? _marquee;
+    private string? _artworkUrl;
 
     public event EventHandler? PlayPauseRequested;
     public event EventHandler? NextRequested;
@@ -39,15 +40,26 @@ public partial class MiniPlayerWindow : Window
         MiniPlayPauseButton.Content = info.IsPlaying ? "⏸" : "▶";
         if (!string.IsNullOrWhiteSpace(info.ArtworkUrl))
         {
-            try
+            // Reload only on change (SetTrack runs on every shell
+            // play-state update); decode near the 40px tile size.
+            if (_artworkUrl != info.ArtworkUrl)
             {
-                MiniArtwork.Source = new System.Windows.Media.Imaging.BitmapImage(new Uri(info.ArtworkUrl));
-                MiniArtwork.Visibility = Visibility.Visible;
-                MiniLogoFallback.Visibility = Visibility.Collapsed;
+                _artworkUrl = info.ArtworkUrl;
+                try
+                {
+                    MiniArtwork.Source = ShellWindow.DecodeSizedImage(info.ArtworkUrl, 96);
+                    MiniArtwork.Visibility = Visibility.Visible;
+                    MiniLogoFallback.Visibility = Visibility.Collapsed;
+                }
+                catch { MiniArtwork.Visibility = Visibility.Collapsed; MiniLogoFallback.Visibility = Visibility.Visible; }
             }
-            catch { MiniArtwork.Visibility = Visibility.Collapsed; MiniLogoFallback.Visibility = Visibility.Visible; }
         }
-        else { MiniArtwork.Visibility = Visibility.Collapsed; MiniLogoFallback.Visibility = Visibility.Visible; }
+        else
+        {
+            _artworkUrl = null;
+            MiniArtwork.Visibility = Visibility.Collapsed;
+            MiniLogoFallback.Visibility = Visibility.Visible;
+        }
         Dispatcher.BeginInvoke(StartMarqueeIfNeeded, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
