@@ -47,6 +47,25 @@
 
 ---
 
+## Free Windows media player — download X-TREME PLAY'S
+
+Looking for a **free media player for Windows** that brings your music services, a soundboard and offline downloads into one fast, beautiful app? **X-TREME PLAY'S** is a free Windows 10/11 music and media player by X-TREME CORPORATION: eight music services in one window, a floating mini player, a Bangla dialogue SFX board, an audio studio, Discord audio sharing, plugins and 12 premium themes — lightweight, with automatic updates and no account needed.
+
+- **Product page (features, screenshots, download):** https://xtcorp.pro.bd/products/x-treme-plays
+- **Project breakdown (why we built it, what it does, current status):** https://xtcorp.pro.bd/projects/x-treme-plays-app
+
+### More from X-TREME CORPORATION
+
+- **[X-TREME PLAY'S](https://xtcorp.pro.bd/products/x-treme-plays)** — free Windows media player and music companion with a soundboard, offline downloads and Discord audio sharing.
+- **[X-TREME FORECAST](https://xtcorp.pro.bd/products/x-treme-forecast)** — free Android weather app for Bangladesh with live rain radar, alerts and air quality, in English and Bangla.
+- **[X-TREME TURBO MANAGER](https://xtcorp.pro.bd/products/x-treme-turbo-manager)** — free Windows download manager with segmented, resumable downloads, queues and a scheduler.
+- **[Neko](https://xtcorp.pro.bd/products/neko)** — free Discord AI agent bot: connect ChatGPT, Claude or Gemini with your own API key and let your AI build and manage your Discord server.
+- **[X-TREME RUN'S](https://xtcorp.pro.bd/products/x-treme-run-s)** — free link shortener with QR codes and click tracking at [xtr.asf.run](https://xtr.asf.run), plus 56 free online tools.
+
+Made with ❤️ in Bangladesh by [X-TREME CORPORATION](https://xtcorp.pro.bd).
+
+---
+
 ## Table of contents
 
 - [What is X-TREME PLAY'S?](#what-is-x-treme-plays)
