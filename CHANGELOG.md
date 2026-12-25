@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.0.5
+
+- New classic professional Windows installer: welcome, license
+  agreement, component and shortcut tick options (desktop / Start
+  Menu), install location, progress and finish screens — the familiar
+  setup flow, with X-TREME PLAY'S branding. The VB-CABLE audio driver
+  is an optional component inside the same setup (donationware notice
+  in the agreement; Windows asks permission for the driver step, and
+  declining it still installs the app). Silent install is supported
+  with `/VERYSILENT` for Store/winget-style deployment.
+- Proper uninstaller with tick options: remove settings/bookmarks/
+  plugins/soundboard, remove downloaded music, and remove the shared
+  VB-CABLE driver are all separate choices, unticked by default, so
+  nothing of yours is deleted unless you choose it. After uninstall a
+  thank-you page opens in your browser.
+- Auto-updates are unchanged: the classic installer lays down the same
+  Velopack installation, so existing installs update to 3.0.5
+  automatically and keep their settings and downloads. Fresh installs
+  get the new installer and uninstaller.
+
 ## 3.0.4
 
 - New "Hearing" section in Audio Studio with two independent output
