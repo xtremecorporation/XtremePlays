@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.4/XtremePlays-3.0.4-Full-Setup.exe"><img src="https://img.shields.io/badge/⬇%20Download%20for%20Windows-Full%20Setup%203.0.4-orange?style=for-the-badge" alt="Download for Windows — Full Setup 3.0.4" /></a>
+  <a href="https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.5/XtremePlays-3.0.5-Full-Setup.exe"><img src="https://img.shields.io/badge/⬇%20Download%20for%20Windows-Full%20Setup%203.0.5-orange?style=for-the-badge" alt="Download for Windows — Full Setup 3.0.5" /></a>
 </p>
 
 <p align="center">
@@ -105,7 +105,7 @@ you get one minimal, professional app where:
 
 Version **3.0.4 (Aurora Stage)** is a brand-new app: a new frontend and a
 rewritten backend, with the 2.x features carried over and the known problems
-fixed. If you already have an older version installed, it updates to 3.0.4
+fixed. If you already have an older version installed, it updates to 3.0.5
 automatically through the built-in updater.
 
 > **Honest by design:** playback and sign-in always happen on each service's own
@@ -249,8 +249,8 @@ catalog** before it is installed. Highlights:
 
 ### Step by step
 
-1. Download **[XtremePlays-3.0.4-Full-Setup.exe](https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.4/XtremePlays-3.0.4-Full-Setup.exe)**
-   from the [v3.0.4 release](https://github.com/xtremecorporation/XtremePlays/releases/tag/v3.0.4)
+1. Download **[XtremePlays-3.0.5-Full-Setup.exe](https://github.com/xtremecorporation/XtremePlays/releases/download/v3.0.5/XtremePlays-3.0.5-Full-Setup.exe)**
+   from the [v3.0.5 release](https://github.com/xtremecorporation/XtremePlays/releases/tag/v3.0.5)
    (or grab the newest version from
    [Latest release](https://github.com/xtremecorporation/XtremePlays/releases/latest)).
 2. Double-click the downloaded file.
@@ -517,7 +517,7 @@ Your choices are saved and restored on every launch, including across updates
   **Install and restart** or **Install later**.
 - **Manual:** use the update check in Settings/About any time; it shows clear
   status and progress.
-- **From 2.x:** older installed versions update to 3.0.4 through the same
+- **From 2.x:** older installed versions update to 3.0.5 through the same
   mechanism. (Very old builds checked through the GitHub API once; after that
   first update, the unlimited path takes over forever.)
 - **Portable builds** never self-update — download the new release manually.
