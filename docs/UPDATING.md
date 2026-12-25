@@ -8,31 +8,31 @@ app version — see the dynamic edits at the bottom first.
 | Workflow | File | Runs when | What it does |
 |---|---|---|---|
 | **Windows build (CI)** | `.github/workflows/ci.yml` | Push to `main`, pull request to `main`, or manual run | Validates `plugins/catalog.json`, builds the Brave adblock engine, builds the App, compile-checks Setup with placeholder payloads. Read-only permissions. |
-| **Build and publish Windows release** | `.github/workflows/release.yml` | Push of a tag like `v3.0.4` | Validates catalog, checks tag = project versions, builds everything, packs Velopack update packages (with delta from the previous release), builds Full Setup with VB-CABLE, uploads a draft release, attaches the AdBlock/AdGuard/Brave plugin packages, then publishes the release. |
+| **Build and publish Windows release** | `.github/workflows/release.yml` | Push of a tag like `v3.0.5` | Validates catalog, checks tag = project versions, builds everything, packs Velopack update packages (with delta from the previous release), builds the classic Inno Setup Full Setup (VB-CABLE component inside), uploads a draft release, attaches the AdBlock/AdGuard/Brave plugin packages, then publishes the release. |
 
 Users update through Velopack's direct download path
 (`releases/latest/download/`) — no GitHub API, no rate limit. The plugin
 catalog, SFX packs and All-Services list sync from raw files on `main`.
 
-## Ship a small app update (example: 3.0.2 → 3.0.4)
+## Ship a small app update (example: 3.0.4 → 3.0.5)
 
 1. **Make the change** and test the app locally:
    `dotnet build src/XtremePlays.App/XtremePlays.App.csproj -c Release -r win-x64`
 2. **Bump the version everywhere it appears** (checklist below). The release
    workflow fails on purpose if the tag and project versions do not match.
 3. **Add a CHANGELOG section** at the top of `CHANGELOG.md` headed exactly
-   `## 3.0.4` — the release workflow copies that section as the release notes
+   `## 3.0.5` — the release workflow copies that section as the release notes
    and fails if it is missing.
 4. **Commit and push to `main`.** CI runs automatically — wait for it to go
    green (Actions tab).
 5. **Tag and push the tag:**
    ```powershell
-   git tag v3.0.4
-   git push origin v3.0.4
+   git tag v3.0.5
+   git push origin v3.0.5
    ```
 6. **Watch the release workflow** (Actions tab). It publishes the release by
    itself: Velopack feed (`RELEASES`, `releases.win.json`, full + delta
-   nupkg), `XtremePlays-win-Setup.exe`, `XtremePlays-3.0.4-Full-Setup.exe`,
+   nupkg), `XtremePlays-win-Setup.exe`, `XtremePlays-<version>-Full-Setup.exe`,
    and the AdBlock/AdGuard/Brave plugin packages.
 7. **Upload any manual plugin assets** the catalog points at this release
    (see below), then verify the release page and test one real install/update.
@@ -134,3 +134,22 @@ push release tags. Revisit only when outside contributors arrive.
 - [ ] Release page verified (Full Setup, Velopack feed, plugins)
 - [ ] One real install/update tested
 - [ ] Product page version updated if needed (separate project — confirm first)
+
+
+## Installer (classic Inno Setup wizard)
+
+Full Setup is a classic Inno Setup wizard (`packaging/inno/XtremePlays.iss`,
+built by `packaging/build-inno-installer.ps1`): welcome, agreement,
+components (app + optional VB-CABLE), shortcut ticks, install location,
+progress, finish. It runs the Velopack `Setup.exe --silent --installto
+<chosen folder>` inside, so the installed layout (`Update.exe`,
+`current\`, launcher) and auto-updates are exactly Velopack's — never
+replace that with a plain file copy, or updates break. The registered
+uninstaller is Inno's (tick options for settings/downloads/driver, all
+unticked by default; thank-you page after uninstall); it runs
+`Update.exe uninstall --silent` first. Existing installs keep updating
+through Velopack and only get the new uninstaller on a fresh Full Setup
+install. Silent deployment: `XtremePlays-<version>-Full-Setup.exe
+/VERYSILENT` (add `/SUPPRESSMSGBOXES` if needed). The old WPF Setup
+project remains in the repo for reference/compile-check but is no
+longer shipped. Setup is unsigned, so SmartScreen may warn.
