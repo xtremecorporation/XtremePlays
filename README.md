@@ -20,7 +20,7 @@
   <a href="https://github.com/xtremecorporation/XtremePlays/releases/latest"><img src="https://img.shields.io/github/v/release/xtremecorporation/XtremePlays?style=flat-square&color=orange" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-2a78d6?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/built%20with-C%23%20%2B%20WPF-512BD4?style=flat-square" alt="Built with C# and WPF" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT license" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-green?style=flat-square" alt="PolyForm Noncommercial license" /></a>
   <a href="https://github.com/xtremecorporation/XtremePlays/releases"><img src="https://img.shields.io/github/downloads/xtremecorporation/XtremePlays/total?style=flat-square&color=blue" alt="Total downloads" /></a>
   <a href="https://github.com/xtremecorporation/XtremePlays/stargazers"><img src="https://img.shields.io/github/stars/xtremecorporation/XtremePlays?style=flat-square&color=yellow" alt="GitHub stars" /></a>
 </p>
@@ -567,7 +567,7 @@ Full notice: [`PRIVACY.md`](PRIVACY.md).
 <details>
 <summary><b>Is X-TREME PLAY'S free?</b></summary>
 
-Yes. The app is free and open source (MIT). Some plugins keep their own
+Yes. The app is free and source-available (PolyForm Noncommercial). Some plugins keep their own
 licenses, and VB-CABLE is donationware by VB-Audio — please support its author
 if you use it.
 </details>
@@ -667,7 +667,7 @@ Tech stack: **C# + WPF (.NET 10)**, **WebView2**, **NAudio + WASAPI**,
 
 ## Credits and licenses
 
-X-TREME PLAY'S is **MIT-licensed** — see [`LICENSE`](LICENSE). Third-party
+X-TREME PLAY'S is licensed under the **PolyForm Noncommercial License 1.0.0** — see [`LICENSE`](LICENSE). Personal and other noncommercial use is permitted; commercial use requires written permission from X-TREME CORPORATION. Third-party
 components keep their own licenses and are fully credited, with sources, in
 **[`NOTICE.md`](NOTICE.md)** — including WebView2, NAudio, Velopack, Brave
 adblock-rust (MPL-2.0), EasyList/EasyPrivacy, AdBlock, AdGuard, SponsorBlock,
