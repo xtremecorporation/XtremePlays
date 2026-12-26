@@ -399,7 +399,7 @@ begin
     Form.Caption := 'Uninstall X-TREME PLAY''S';
     Form.BorderStyle := bsDialog;
     Form.BorderIcons := [biSystemMenu];
-    Form.Center;
+    Form.Position := poScreenCenter;
 
     IntroLabel := TNewStaticText.Create(Form);
     IntroLabel.Parent := Form;
