@@ -670,8 +670,8 @@ begin
   begin
     { Belt and braces for anything [UninstallDelete] could not
       remove (e.g. a file was briefly locked): the Velopack layout
-      by exact name, then {app} itself only if now empty. User
-      data is outside {app} and untouched unless ticked below. }
+      by exact name, then (app) itself only if now empty. User
+      data is outside (app) and untouched unless ticked below. }
     DelTree(ExpandConstant('{app}\current'), True, True, True);
     DelTree(ExpandConstant('{app}\packages'), True, True, True);
     DeleteFile(ExpandConstant('{app}\Update.exe'));
