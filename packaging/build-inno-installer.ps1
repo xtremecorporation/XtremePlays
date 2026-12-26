@@ -54,9 +54,32 @@ if (-not $iscc) {
     $iscc = Find-Iscc
 }
 if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found after install attempt.' }
-Write-Host "Using Inno Setup compiler: $iscc"
+$isccVersion = (Get-Item -LiteralPath $iscc).VersionInfo.FileVersion
+Write-Host "Using Inno Setup compiler: $iscc (version $isccVersion)"
 
-& (Join-Path $PSScriptRoot 'generate-wizard-images.ps1')
+# Regression guards for the 3.0.5 uninstaller bug: Velopack Setup
+# replaces the whole target folder, so its payload must run at
+# ssInstall (before Inno writes unins000.* into {app}), never at
+# ssPostInstall, and Inno's uninstaller registration must stay
+# explicit. Fail the build rather than ship a setup whose Control
+# Panel entry points at a missing uninstaller.
+$issText = Get-Content -LiteralPath $innoScript -Raw
+foreach ($required in @(
+    'Uninstallable=yes',
+    'CreateUninstallRegKey=yes',
+    'UninstallFilesDir={app}',
+    'CurStep = ssInstall',
+    'ExtractTemporaryFile(''XtremePlays-Velopack-Setup.exe'')',
+    'VerifyUninstallerRegistered'
+)) {
+    if (-not $issText.Contains($required)) {
+        throw "Inno script regression: missing '$required'. See the ordering warning in XtremePlays.iss."
+    }
+}
+if ($issText -match '(?s)ssPostInstall.{0,400}InstallAppPayload') {
+    throw 'Inno script regression: Velopack payload must not run at ssPostInstall (it deletes unins000.exe). See XtremePlays.iss header.'
+}
+
 New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
 $outputExe = Join-Path $artifactDir "XtremePlays-$version-Full-Setup.exe"
 if (Test-Path -LiteralPath $outputExe) { Remove-Item -LiteralPath $outputExe -Force }

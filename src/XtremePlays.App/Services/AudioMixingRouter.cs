@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using NAudio.CoreAudioApi;
@@ -17,9 +18,13 @@ public interface ISampleSource
 
 /// <summary>Browser process-loopback music + microphones mixed to a virtual
 /// cable (call) and optional monitors. Voice goes to the cable only (no
-/// monitor feedback); music + local SFX/Downloads go everywhere.
-/// 3.0: soft limiter instead of hard clipping, RMS+peak levels, device
-/// errors surface through Faulted instead of failing silently.</summary>
+/// monitor feedback); browser music + Downloads + SFX go to the cable
+/// AND the hearing monitor. SFX has its own buffer/gain path: it is not
+/// subject to the music gain or the music mute (muting music used to
+/// silently kill SFX in Discord while it still played locally).
+/// Soft limiter instead of hard clipping; device errors surface through
+/// Faulted (generation-guarded, so a stale recorder from a previous run
+/// cannot fault the current one) for the shell's auto-restart.</summary>
 public sealed class AudioMixingRouter : IDisposable
 {
     public const int SampleRate = 48_000;
@@ -28,32 +33,78 @@ public sealed class AudioMixingRouter : IDisposable
 
     private readonly List<FloatBuffer> _voiceBuffers = [];
     private readonly List<FloatBuffer> _musicBuffers = [];
+    private readonly List<FloatBuffer> _sfxBuffers = [];
     private readonly List<Mixer> _mixers = [];
     private readonly List<MMDevice> _devices = [];
     private readonly List<WasapiRecorder> _micRecorders = [];
     private readonly List<RnNoiseService> _rnNoiseSessions = [];
     private readonly List<WasapiPlayer> _players = [];
+    private readonly SemaphoreSlim _startGate = new(1, 1);
     private MMDeviceEnumerator? _enumerator;
     private WasapiRecorder? _browserRecorder;
     private Timer? _localPullTimer;
     private FloatBuffer[] _musicTargets = [];
-    private ISampleSource[] _localSources = [];
+    private FloatBuffer[] _sfxTargets = [];
+    private ISampleSource[] _musicLocalSources = [];
+    private ISampleSource[] _sfxSources = [];
     private readonly float[] _localScratch = new float[SampleRate * Channels / 10];
+    private readonly Stopwatch _pullClock = new();
+    private double _pullRemainderFrames;
+    private int _generation;
 
     public bool IsRunning { get; private set; }
+    /// <summary>WebView2 browser process captured by this run (0 = none).</summary>
+    public uint BrowserProcessId { get; private set; }
+    /// <summary>True when process-loopback capture actually started.</summary>
+    public bool BrowserCaptureActive { get; private set; }
+    /// <summary>Endpoint ids this run depends on (mics, cable, monitor),
+    /// for the shell's hotplug restart decision.</summary>
+    public IReadOnlyList<string> ActiveDeviceIds { get; private set; } = [];
     public float VoiceLevel => _mixers.FirstOrDefault()?.VoiceLevel ?? 0;
     public float MusicLevel => _mixers.FirstOrDefault()?.MusicLevel ?? 0;
     public float OutputLevel => _mixers.FirstOrDefault()?.OutputLevel ?? 0;
     public event EventHandler<string>? Faulted;
 
+    /// <param name="musicLocalSources">Local sources mixed as music
+    /// (Downloads): music gain + music mute apply.</param>
+    /// <param name="sfxSources">Soundboard sources: own path, music
+    /// gain/mute do NOT apply (their own volume control does).</param>
     [SupportedOSPlatform("windows10.0.19041")]
     public async Task StartAsync(
         IReadOnlyCollection<string> microphoneIds, string callOutputId,
         IReadOnlyCollection<string> monitorOutputIds, uint browserProcessId,
         float voiceGain, float musicGain, float masterGain,
-        bool voiceMuted, bool musicMuted, IReadOnlyList<ISampleSource> localSources, bool noiseReduction = true)
+        bool voiceMuted, bool musicMuted,
+        IReadOnlyList<ISampleSource> musicLocalSources,
+        IReadOnlyList<ISampleSource>? sfxSources = null,
+        bool noiseReduction = true)
     {
-        Stop();
+        // Serialize starts: a device-change restart racing a manual
+        // start/stop used to interleave device lists and recorders.
+        await _startGate.WaitAsync();
+        try
+        {
+            Stop();
+            var generation = _generation;
+            BrowserProcessId = browserProcessId;
+            BrowserCaptureActive = false;
+            await StartCoreAsync(microphoneIds, callOutputId, monitorOutputIds,
+                browserProcessId, voiceGain, musicGain, masterGain,
+                voiceMuted, musicMuted, musicLocalSources,
+                sfxSources ?? [], noiseReduction, generation);
+        }
+        finally { _startGate.Release(); }
+    }
+
+    [SupportedOSPlatform("windows10.0.19041")]
+    private async Task StartCoreAsync(
+        IReadOnlyCollection<string> microphoneIds, string callOutputId,
+        IReadOnlyCollection<string> monitorOutputIds, uint browserProcessId,
+        float voiceGain, float musicGain, float masterGain,
+        bool voiceMuted, bool musicMuted,
+        IReadOnlyList<ISampleSource> musicLocalSources,
+        IReadOnlyList<ISampleSource> sfxSources, bool noiseReduction, int generation)
+    {
         try
         {
             var mics = microphoneIds.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray();
@@ -62,7 +113,8 @@ public sealed class AudioMixingRouter : IDisposable
             var outputs = new[] { callOutputId }
                 .Concat(monitorOutputIds.Where(id => !string.IsNullOrWhiteSpace(id)))
                 .Distinct().ToArray();
-            _localSources = localSources.ToArray();
+            _musicLocalSources = musicLocalSources.ToArray();
+            _sfxSources = sfxSources.ToArray();
             _enumerator = new MMDeviceEnumerator();
 
             var micDevices = mics.Select(id => GetDevice(id, DataFlow.Capture)).ToList();
@@ -92,11 +144,17 @@ public sealed class AudioMixingRouter : IDisposable
             }
             _devices.AddRange(micDevices);
             _devices.AddRange(outputDevices);
+            ActiveDeviceIds = _devices.Select(d => d.ID).ToArray();
 
             foreach (var _ in outputDevices)
             {
-                _voiceBuffers.Add(new FloatBuffer(SampleRate * Channels));
-                _musicBuffers.Add(new FloatBuffer(SampleRate * Channels));
+                // Voice/music get a small jitter prime (see FloatBuffer):
+                // capture packets and render pulls are phase-offset, and
+                // an unprimed FIFO underruns into silence gaps. SFX is
+                // unprimed so short sounds are never held back.
+                _voiceBuffers.Add(new FloatBuffer(SampleRate * Channels, primeSamples: SampleRate * Channels * 30 / 1000));
+                _musicBuffers.Add(new FloatBuffer(SampleRate * Channels, primeSamples: SampleRate * Channels * 30 / 1000));
+                _sfxBuffers.Add(new FloatBuffer(SampleRate * Channels));
             }
 
             // AI noise reduction is RNNoise (one session per mic). The mix
@@ -109,8 +167,14 @@ public sealed class AudioMixingRouter : IDisposable
             var rnNoiseAvailable = noiseReduction && RnNoiseService.IsAvailable;
             foreach (var mic in micDevices)
             {
+                // Shared mode + AutoConvertPcm: the Windows engine converts
+                // the mic's native format to 48 kHz stereo float exactly
+                // once. Deliberately NOT WithCommunicationsMode: that
+                // engages Windows AEC/noise-suppression/AGC on top of
+                // RNNoise — double processing, pumping, unclear voice.
                 var recorder = new WasapiRecorderBuilder()
-                    .WithDevice(mic).WithFormat(MixFormat).WithBufferLength(50).Build();
+                    .WithDevice(mic).WithFormat(MixFormat).WithBufferLength(50)
+                    .WithMmcssThreadPriority("Capture").Build();
                 var callVoice = _voiceBuffers[0]; // voice: cable only
                 var rnNoise = rnNoiseAvailable ? RnNoiseService.TryCreate() : null;
                 if (rnNoise is not null) _rnNoiseSessions.Add(rnNoise);
@@ -137,7 +201,7 @@ public sealed class AudioMixingRouter : IDisposable
                         }
                     }
                 };
-                recorder.RecordingStopped += (_, e) => ReportFault("Microphone", e.Exception);
+                recorder.RecordingStopped += (_, e) => ReportFault(generation, "Microphone", e.Exception);
                 _micRecorders.Add(recorder);
             }
             var noiseEngine = !noiseReduction ? "off"
@@ -150,31 +214,56 @@ public sealed class AudioMixingRouter : IDisposable
             // No browser open yet = no browser capture; SFX/Downloads still
             // flow through the dedicated local pull timer below.
             _musicTargets = _musicBuffers.ToArray();
+            _sfxTargets = _sfxBuffers.ToArray();
             if (browserProcessId != 0 && browserProcessId != (uint)Environment.ProcessId)
             {
-                _browserRecorder = await new WasapiRecorderBuilder()
-                    .WithFormat(MixFormat).WithBufferLength(50)
-                    .WithProcessLoopback(browserProcessId, ProcessLoopbackMode.IncludeTargetProcessTree)
-                    .BuildAsync();
-                var musicTargets = _musicTargets;
-                _browserRecorder.DataAvailable += (buffer, _, _, _) =>
+                try
                 {
-                    var samples = MemoryMarshal.Cast<byte, float>(buffer);
-                    foreach (var target in musicTargets) target.Write(samples);
-                };
-                _browserRecorder.RecordingStopped += (_, e) => ReportFault("Browser audio", e.Exception);
+                    _browserRecorder = await new WasapiRecorderBuilder()
+                        .WithFormat(MixFormat).WithBufferLength(50)
+                        .WithMmcssThreadPriority("Capture")
+                        .WithProcessLoopback(browserProcessId, ProcessLoopbackMode.IncludeTargetProcessTree)
+                        .BuildAsync();
+                    var musicTargets = _musicTargets;
+                    _browserRecorder.DataAvailable += (buffer, _, _, _) =>
+                    {
+                        var samples = MemoryMarshal.Cast<byte, float>(buffer);
+                        foreach (var target in musicTargets) target.Write(samples);
+                    };
+                    _browserRecorder.RecordingStopped += (_, e) => ReportFault(generation, "Browser audio", e.Exception);
+                    BrowserCaptureActive = true;
+                }
+                catch (Exception ex)
+                {
+                    // A dead/restarting browser process must not kill the
+                    // whole share: voice + SFX keep flowing, and the shell
+                    // watchdog restarts the router when a browser process
+                    // (re)appears.
+                    CrashLog.Write("BrowserCaptureStart", ex);
+                    CrashLog.Step($"Sharing: browser capture unavailable for pid {browserProcessId}: {ex.Message}");
+                    TryDispose(_browserRecorder);
+                    _browserRecorder = null;
+                    BrowserCaptureActive = false;
+                }
             }
             else CrashLog.Step("Sharing: no browser process yet, browser capture skipped");
 
             for (var i = 0; i < outputDevices.Count; i++)
             {
-                var mixer = new Mixer(_voiceBuffers[i], _musicBuffers[i]);
+                var mixer = new Mixer(_voiceBuffers[i], _musicBuffers[i], _sfxBuffers[i]);
                 mixer.SetGains(voiceGain, musicGain, masterGain);
                 mixer.SetMutes(voiceMuted, musicMuted);
+                // Shared mode: engine converts 48 kHz float to the device
+                // mix format once (cable is normally 48 kHz already, so
+                // the Discord path is resample-free in the common case).
+                // Category Media, not Communications: a communications
+                // stream makes Windows duck other audio.
                 var player = new WasapiPlayerBuilder()
-                    .WithDevice(outputDevices[i]).WithSharedMode().WithLatency(100).Build();
+                    .WithDevice(outputDevices[i]).WithSharedMode().WithLatency(100)
+                    .WithCategory(AudioStreamCategory.Media)
+                    .WithMmcssThreadPriority("Playback").Build();
                 player.Init(mixer);
-                player.PlaybackStopped += (_, e) => ReportFault("Audio output", e.Exception);
+                player.PlaybackStopped += (_, e) => ReportFault(generation, "Audio output", e.Exception);
                 _mixers.Add(mixer);
                 _players.Add(player);
             }
@@ -182,13 +271,28 @@ public sealed class AudioMixingRouter : IDisposable
             foreach (var player in _players) player.Play();
             foreach (var recorder in _micRecorders) recorder.StartRecording();
             _browserRecorder?.StartRecording();
-            // SFX/Downloads pulled on a steady 10 ms clock, NOT from browser
-            // packets: WASAPI loopback delivers nothing while the browser is
-            // silent and bursts otherwise, which made SFX glitch/stutter.
+            // SFX/Downloads pulled on a steady clock, NOT from browser
+            // packets: WASAPI loopback delivers nothing while the browser
+            // is silent and bursts otherwise, which made SFX glitch.
+            // The amount pulled is computed from ELAPSED time, not a
+            // fixed 10 ms per tick: the Windows timer granularity is
+            // ~15.6 ms, so a fixed 10 ms pull delivered SFX to Discord
+            // at ~64% of real time — buffer starvation, gaps, "SFX
+            // sometimes missing/unclear in Discord" while it sounded
+            // fine locally (the local monitor pulls on the WASAPI clock).
+            _pullClock.Restart();
+            _pullRemainderFrames = 0;
+            if (generation != _generation)
+            {
+                // Stop() landed while starting (user stop during a
+                // restart): do not resurrect a stopped share.
+                Stop();
+                return;
+            }
             _localPullTimer = new Timer(_ =>
             {
-                try { PullLocalSources(SampleRate * Channels / 100, _musicTargets); } catch { }
-            }, null, 0, 10);
+                try { PullLocalSourcesElapsed(); } catch { }
+            }, null, 0, 5);
             IsRunning = true;
             CrashLog.Step($"Audio sharing started; noiseReduction engine={noiseEngine}");
         }
@@ -212,26 +316,47 @@ public sealed class AudioMixingRouter : IDisposable
         return device;
     }
 
-    private void PullLocalSources(int sampleCount, FloatBuffer[] targets)
+    private void PullLocalSourcesElapsed()
     {
-        if (_localSources.Length == 0) return;
-        var count = Math.Min(sampleCount, _localScratch.Length);
-        count -= count % Channels;
-        if (count <= 0) return;
-        Array.Clear(_localScratch, 0, count);
-        var any = false;
-        foreach (var source in _localSources)
-        {
-            try { source.ReadSamples(_localScratch, 0, count); any |= source.HasActiveSounds; }
-            catch { /* audio thread: never throw */ }
-        }
-        if (!any) return;
-        foreach (var target in targets) target.Write(_localScratch.AsSpan(0, count));
+        var elapsedFrames = _pullClock.Elapsed.TotalSeconds * SampleRate + _pullRemainderFrames;
+        _pullClock.Restart();
+        // Cap catch-up after a stall (sleep, debugger, CPU spike) so a
+        // burst of stale audio is never dumped into the call.
+        var frames = (int)Math.Min(elapsedFrames, SampleRate / 10); // 100 ms
+        _pullRemainderFrames = Math.Min(elapsedFrames - frames, SampleRate / 100.0);
+        if (frames <= 0) return;
+        PullLocalSources(_musicLocalSources, frames * Channels, _musicTargets);
+        PullLocalSources(_sfxSources, frames * Channels, _sfxTargets);
     }
 
-    private void ReportFault(string what, Exception? exception)
+    private void PullLocalSources(ISampleSource[] sources, int sampleCount, FloatBuffer[] targets)
     {
-        if (exception is null || !IsRunning) return;
+        if (sources.Length == 0 || targets.Length == 0) return;
+        var remaining = sampleCount;
+        while (remaining > 0)
+        {
+            var count = Math.Min(remaining, _localScratch.Length);
+            count -= count % Channels;
+            if (count <= 0) return;
+            Array.Clear(_localScratch, 0, count);
+            // Active state BEFORE the read: a sound that ends inside
+            // this read has already removed itself afterwards, and its
+            // tail samples in the scratch were being dropped.
+            var any = sources.Any(s => s.HasActiveSounds);
+            foreach (var source in sources)
+            {
+                try { source.ReadSamples(_localScratch, 0, count); }
+                catch { /* audio thread: never throw */ }
+            }
+            if (any)
+                foreach (var target in targets) target.Write(_localScratch.AsSpan(0, count));
+            remaining -= count;
+        }
+    }
+
+    private void ReportFault(int generation, string what, Exception? exception)
+    {
+        if (exception is null || !IsRunning || generation != _generation) return;
         CrashLog.Write("AudioRouter", exception);
         Faulted?.Invoke(this, $"{what} stopped: {exception.Message}");
     }
@@ -250,6 +375,9 @@ public sealed class AudioMixingRouter : IDisposable
     {
         var wasRunning = IsRunning;
         IsRunning = false;
+        _generation++;
+        BrowserCaptureActive = false;
+        ActiveDeviceIds = [];
         try { _localPullTimer?.Dispose(); } catch { }
         _localPullTimer = null;
         foreach (var r in _micRecorders) try { r.StopRecording(); } catch { }
@@ -263,20 +391,24 @@ public sealed class AudioMixingRouter : IDisposable
         foreach (var d in _devices) TryDispose(d);
         TryDispose(_enumerator);
         _micRecorders.Clear(); _browserRecorder = null; _players.Clear();
-        _devices.Clear(); _enumerator = null; _mixers.Clear(); _musicTargets = [];
-        _voiceBuffers.Clear(); _musicBuffers.Clear(); _localSources = [];
+        _devices.Clear(); _enumerator = null; _mixers.Clear();
+        _musicTargets = []; _sfxTargets = [];
+        _voiceBuffers.Clear(); _musicBuffers.Clear(); _sfxBuffers.Clear();
+        _musicLocalSources = []; _sfxSources = [];
         if (wasRunning) CrashLog.Step("Audio sharing stopped");
     }
 
     public void Dispose() => Stop();
     private static void TryDispose(IDisposable? item) { try { item?.Dispose(); } catch { } }
 
-    /// <summary>Soft limiter: transparent below 0.85, tanh knee above.</summary>
+    /// <summary>Soft limiter: fully transparent below 0.92, tanh knee
+    /// above, asymptote 1.0 — no hard clipping. The old 0.85 knee was
+    /// already colouring loud-but-clean music/SFX peaks.</summary>
     internal static float Limit(float sample)
     {
         var a = Math.Abs(sample);
-        if (a <= 0.85f) return sample;
-        var limited = 0.85f + 0.15f * MathF.Tanh((a - 0.85f) / 0.15f);
+        if (a <= 0.92f) return sample;
+        var limited = 0.92f + 0.08f * MathF.Tanh((a - 0.92f) / 0.08f);
         return Math.Sign(sample) * limited;
     }
 
@@ -310,7 +442,7 @@ public sealed class AudioMixingRouter : IDisposable
         }
     }
 
-    private sealed class Mixer(FloatBuffer voice, FloatBuffer music) : IWaveProvider
+    private sealed class Mixer(FloatBuffer voice, FloatBuffer music, FloatBuffer sfx) : IWaveProvider
     {
         private float _voiceGain = 1, _musicGain = 1, _masterGain = 1;
         private int _voiceMuted, _musicMuted;
@@ -343,6 +475,9 @@ public sealed class AudioMixingRouter : IDisposable
             var musicPeak = Volatile.Read(ref _musicMuted) == 1
                 ? music.Drain(samples.Length)
                 : music.MixInto(samples, Volatile.Read(ref _musicGain));
+            // SFX: own path at unity here (the soundboard volume is
+            // applied in SfxService) — music gain/mute must not touch it.
+            sfx.MixInto(samples, 1f);
             var master = Volatile.Read(ref _masterGain);
             var outputPeak = 0f;
             for (var i = 0; i < samples.Length; i++)
@@ -357,16 +492,18 @@ public sealed class AudioMixingRouter : IDisposable
         }
     }
 
-    private sealed class FloatBuffer(int capacity)
+    private sealed class FloatBuffer(int capacity, int primeSamples = 0)
     {
         private readonly float[] _buffer = new float[capacity];
         private readonly object _gate = new();
         private int _head, _count;
+        private bool _primed = primeSamples <= 0;
         // Drift control: capture and render clocks differ slightly, so the
-        // fill slowly grows or shrinks. Trim back toward ~200 ms instead of
-        // letting it hit the 1 s wall and drop a huge chunk (audible glitch).
+        // fill slowly grows or shrinks. Trim in small 5 ms steps spread
+        // over successive writes instead of one 200 ms cut (audible gap).
         private const int MaxFill = SampleRate * Channels * 2 / 5;   // 400 ms
         private const int TargetFill = SampleRate * Channels / 5;    // 200 ms
+        private const int TrimStep = SampleRate * Channels * 5 / 1000; // 5 ms
 
         public void Write(ReadOnlySpan<float> source)
         {
@@ -374,7 +511,8 @@ public sealed class AudioMixingRouter : IDisposable
             {
                 if (_count > MaxFill)
                 {
-                    var drop = _count - TargetFill;
+                    var drop = Math.Min(_count - TargetFill, TrimStep);
+                    drop -= drop % Channels;
                     _head = (_head + drop) % _buffer.Length;
                     _count -= drop;
                 }
@@ -400,6 +538,15 @@ public sealed class AudioMixingRouter : IDisposable
             var peak = 0f;
             lock (_gate)
             {
+                // Jitter prime: hold output (silence) until a small
+                // cushion exists, so capture/render phase offset does
+                // not underrun into gaps. Re-primes after a full drain
+                // (source paused/stopped) for the same reason.
+                if (!_primed)
+                {
+                    if (_count < primeSamples) return 0f;
+                    _primed = true;
+                }
                 var n = Math.Min(destination.Length, _count);
                 for (var i = 0; i < n; i++)
                 {
@@ -409,6 +556,8 @@ public sealed class AudioMixingRouter : IDisposable
                     peak = Math.Max(peak, Math.Abs(sample));
                 }
                 _count -= n;
+                if (primeSamples > 0 && _count == 0 && n < destination.Length)
+                    _primed = false; // underran: rebuild the cushion
             }
             return peak;
         }

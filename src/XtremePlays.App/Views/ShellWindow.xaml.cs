@@ -73,6 +73,7 @@ public partial class ShellWindow : Window
             // window and mini player are hidden (tray): skip the
             // WebView script round-trip; the next visible tick catches up.
             if (!IsVisible && _mini is not { IsVisible: true }) return;
+            CheckSharingBrowserProcess();
             await PollBrowserStateAsync();
         };
         GlobalSearchBox.TextChanged += (_, _) =>
@@ -87,11 +88,7 @@ public partial class ShellWindow : Window
         });
         _sfx.PlaybackStateChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNowPlaying);
         _adBlock.BlockedCountChanged += (_, _) => Dispatcher.BeginInvoke(UpdateAdBlockChip);
-        _router.Faulted += (_, message) => Dispatcher.BeginInvoke(() =>
-        {
-            ShowToast(message);
-            if (_currentPanel == "audio") BuildAudioPanel();
-        });
+        _router.Faulted += (_, message) => Dispatcher.BeginInvoke(() => OnRouterFaulted(message));
         CompositionTarget.Rendering += OnRendering;
     }
 
@@ -118,7 +115,9 @@ public partial class ShellWindow : Window
         try { BuildNavigation(); } catch (Exception ex) { CrashLog.Write("BuildNavigation", ex); }
         try { BuildHomePanel(); } catch (Exception ex) { CrashLog.Write("BuildHomePanel", ex); }
         ShowPanel("home");
+        NormalizeHearingPrefs();
         _localMonitor.PreferredDeviceId = _prefs.ListenOutputDeviceId;
+        _levelMeter.PreferredDeviceId = _prefs.ListenOutputDeviceId;
         _localMonitor.Start();
         SetupTray();
         _hotkeys.Attach(this);
@@ -126,13 +125,7 @@ public partial class ShellWindow : Window
         try
         {
             _deviceWatcher = new AudioDeviceWatcher();
-            _deviceWatcher.Changed += (_, _) => Dispatcher.BeginInvoke(() =>
-            {
-                InvalidateSfxPanelCache();
-                if (_currentPanel == "sfx") BuildSfxPanel();
-                if (_currentPanel == "audio" && !_sharing) BuildAudioPanel();
-                if (_sharing) ShowToast("Audio devices changed. If sharing sounds wrong, stop and start it again.");
-            });
+            _deviceWatcher.Changed += (_, _) => Dispatcher.BeginInvoke(OnAudioDevicesChanged);
         }
         catch (Exception ex) { CrashLog.Write("DeviceWatcher", ex); }
         _pollTimer.Start();
@@ -404,7 +397,7 @@ public partial class ShellWindow : Window
         ["plugins"] = ("Plugins & AdBlock", "Curated, checksum-verified"),
         ["appearance"] = ("Appearance", "12 palettes, glass and glow — live"),
         ["settings"] = ("Settings", "App behaviour and data"),
-        ["about"] = ("About", "X-TREME PLAY'S 3.0.5 · Aurora Stage"),
+        ["about"] = ("About", "X-TREME PLAY'S 3.0.6 · Aurora Stage"),
     };
 
     private void ShowPanel(string key)
@@ -564,9 +557,21 @@ public partial class ShellWindow : Window
         DialogContent.Children.Clear();
         DialogContent.Children.Add(content);
         DialogOverlay.Visibility = Visibility.Visible;
+        // WebView2 is an HWND host: it always paints above WPF content
+        // in the same window (airspace), so a dialog opened from the
+        // browser panel (e.g. Bookmark) was hidden behind the page and
+        // its buttons unreachable. Hide the service views while the
+        // dialog is up — Hidden keeps the HWND/page alive (keep-alive
+        // design), so playback continues and nothing reloads.
+        foreach (var view in _webViews.Values)
+            view.Visibility = Visibility.Hidden;
     }
 
-    private void CloseDialog() => DialogOverlay.Visibility = Visibility.Collapsed;
+    private void CloseDialog()
+    {
+        DialogOverlay.Visibility = Visibility.Collapsed;
+        ApplyServiceKeepAlive(); // restore the active service view
+    }
 
     private void ConfirmDialog(string title, string body, string confirmLabel, Action onConfirm, bool danger = false)
     {

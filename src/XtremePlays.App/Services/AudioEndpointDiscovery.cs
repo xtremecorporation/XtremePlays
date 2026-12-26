@@ -95,6 +95,35 @@ public static class AudioEndpointDiscovery
     public static AudioEndpointInfo? ResolveAudibleRenderEndpoint(string? excludeId = null) =>
         ResolveListenRenderEndpoint(null, excludeId);
 
+    /// <summary>Friendly name for one endpoint id, resolved directly from
+    /// Windows. The browser setSinkId route needs the hearing device's
+    /// name on the first page load, before Audio Studio has enumerated
+    /// endpoints — looking it up in that (still empty) list used to
+    /// silently reset browser music to the system default.</summary>
+    public static string? GetEndpointName(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var device = enumerator.GetDevice(id);
+            return device.FriendlyName;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException) { return null; }
+    }
+
+    public static bool IsEndpointActive(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            using var device = enumerator.GetDevice(id);
+            return device.State == DeviceState.Active;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException) { return false; }
+    }
+
     internal static bool IsVirtualCableName(string name) =>
         name.Contains("virtual", StringComparison.OrdinalIgnoreCase) ||
         name.Contains("cable", StringComparison.OrdinalIgnoreCase) ||
@@ -118,10 +147,14 @@ public static class AudioEndpointDiscovery
         }, ct);
 }
 
-/// <summary>Device hotplug watcher. NAudio's IMMNotificationClient is
-/// internal, so this polls the active endpoint set every 5 seconds and
-/// raises Changed when it differs — unplug during sharing therefore
-/// produces a status message instead of silent failure.</summary>
+/// <summary>Device hotplug + default-device watcher. NAudio's
+/// IMMNotificationClient is internal, so this polls every 2 seconds and
+/// raises Changed when the active endpoint set OR any role default
+/// (Console / Multimedia / Communications, render + capture) differs.
+/// The defaults must be in the signature: switching Windows output from
+/// headphone to speaker changes no endpoint ids, and without it the
+/// local monitor stayed bound to the old default ("speaker selected,
+/// sound only in the headphone") and sharing never re-routed.</summary>
 public sealed class AudioDeviceWatcher : IDisposable
 {
     private readonly Timer _timer;
@@ -134,12 +167,12 @@ public sealed class AudioDeviceWatcher : IDisposable
         _timer = new Timer(_ =>
         {
             var current = Signature();
-            if (current != _signature)
+            if (current.Length > 0 && current != _signature)
             {
                 _signature = current;
                 Changed?.Invoke(this, EventArgs.Empty);
             }
-        }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
     }
 
     private static string Signature()
@@ -147,6 +180,20 @@ public sealed class AudioDeviceWatcher : IDisposable
         try
         {
             using var enumerator = new MMDeviceEnumerator();
+            var parts = new List<string>();
+            foreach (var flow in new[] { DataFlow.Render, DataFlow.Capture })
+            foreach (var role in new[] { Role.Console, Role.Multimedia, Role.Communications })
+            {
+                try
+                {
+                    using var def = enumerator.GetDefaultAudioEndpoint(flow, role);
+                    parts.Add($"{flow}/{role}={def.ID}");
+                }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException)
+                {
+                    parts.Add($"{flow}/{role}=");
+                }
+            }
             using var endpoints = enumerator.EnumerateAudioEndPoints(DataFlow.All, DeviceState.Active);
             var ids = new List<string>();
             foreach (var endpoint in endpoints)
@@ -154,7 +201,8 @@ public sealed class AudioDeviceWatcher : IDisposable
                 using (endpoint) ids.Add(endpoint.ID);
             }
             ids.Sort(StringComparer.Ordinal);
-            return string.Join("|", ids);
+            parts.AddRange(ids);
+            return string.Join("|", parts);
         }
         catch { return string.Empty; }
     }

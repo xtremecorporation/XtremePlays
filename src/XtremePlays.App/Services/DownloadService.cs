@@ -62,7 +62,8 @@ public sealed class DownloadService : ISampleSource, IDisposable
     public event EventHandler? PlaybackStateChanged;
     public event EventHandler<DownloadedTrack?>? TrackChanged;
 
-    public bool IsToolInstalled => FindTool("yt-dlp.exe") is not null && FindTool("ffmpeg.exe") is not null;
+    public bool IsToolInstalled =>
+        FindTool("yt-dlp.exe") is not null && FindTool("ffmpeg.exe") is not null;
     public IReadOnlyList<DownloadedTrack> Tracks { get { lock (_gate) return _tracks.ToArray(); } }
     public DownloadedTrack? CurrentTrack { get { lock (_gate) return _current; } }
     public bool IsPlaying { get { lock (_gate) return _isPlaying; } }
@@ -441,14 +442,22 @@ public sealed class DownloadService : ISampleSource, IDisposable
             if (_isPlaying && _normalized is not null)
             {
                 if (_scratch.Length < count) _scratch = new float[count];
-                var read = _normalized.Read(_scratch.AsSpan(0, count));
-                for (var i = 0; i < read; i++)
+                // Loop until full or true EOF: a resampling provider may
+                // return a short read mid-track; that is not track end.
+                var filled = 0;
+                while (filled < count)
+                {
+                    var read = _normalized.Read(_scratch.AsSpan(filled, count - filled));
+                    if (read <= 0) break;
+                    filled += read;
+                }
+                for (var i = 0; i < filled; i++)
                 {
                     var sample = _scratch[i] * Volume;
                     buffer[offset + i] += sample;
                     peak = Math.Max(peak, Math.Abs(sample));
                 }
-                if (read < count) ended = true;
+                if (filled < count) ended = true;
             }
         }
         Volatile.Write(ref _peak, peak);

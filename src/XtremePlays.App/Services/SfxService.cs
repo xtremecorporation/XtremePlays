@@ -24,6 +24,37 @@ public sealed class SfxSound
 public sealed class SfxService : ISampleSource, IDisposable
 {
     public const string UserPackName = "My SFX";
+
+    /// <summary>Board filter chips derived from the sounds that actually
+    /// exist: "All", then each distinct pack/user category (trimmed,
+    /// case-insensitive de-dupe, alphabetical), then "Favourites".
+    /// The old hardcoded chip list (Reactions/Gaming/Memes/Nature/…)
+    /// never matched real pack categories (e.g. the catalog packs are
+    /// "Bangla"), so those sounds were reachable only under "All" and
+    /// most chips were permanently empty.</summary>
+    public static IReadOnlyList<string> CategoriesFor(IEnumerable<SfxSound> sounds)
+    {
+        var categories = sounds
+            .Select(s => (s.Category ?? string.Empty).Trim())
+            .Where(c => c.Length > 0 &&
+                        !c.Equals("All", StringComparison.OrdinalIgnoreCase) &&
+                        !c.Equals("Favourites", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return ["All", .. categories, "Favourites"];
+    }
+
+    /// <summary>True when a sound belongs to the selected chip.
+    /// Category comparison is case-insensitive (pack manifests are
+    /// free text; "bangla" and "Bangla" are the same chip).</summary>
+    public static bool MatchesCategory(SfxSound sound, string category,
+        Func<string, bool> isFavourite) =>
+        category == "All" ||
+        string.Equals((sound.Category ?? string.Empty).Trim(), category,
+            StringComparison.OrdinalIgnoreCase) ||
+        (category == "Favourites" && isFavourite(sound.Id));
+
     private static readonly string[] Extensions = [".mp3", ".wav"];
     private static readonly JsonSerializerOptions JsonOptions = new()
     { WriteIndented = true, PropertyNameCaseInsensitive = true };
@@ -186,6 +217,12 @@ public sealed class SfxService : ISampleSource, IDisposable
         StopAll();
     }
 
+    /// <summary>One conversion to the 48 kHz stereo mix format: channel
+    /// mapping, then a single WDL resample only when the source rate
+    /// differs (48 kHz sources pass through untouched). The cable/Discord
+    /// path is 48 kHz, so no second resample happens there; a hearing
+    /// device whose Windows mix format is 44.1 kHz adds the engine's own
+    /// conversion on that leg only, which shared mode cannot avoid.</summary>
     internal static ISampleProvider NormalizeToMixFormat(ISampleProvider source)
     {
         ISampleProvider current = source;
@@ -234,14 +271,23 @@ public sealed class SfxService : ISampleSource, IDisposable
         public bool MixInto(float[] buffer, int offset, int count, float master, ref float peak)
         {
             if (_scratch.Length < count) _scratch = new float[count];
-            var read = _normalized.Read(_scratch.AsSpan(0, count));
-            for (var i = 0; i < read; i++)
+            // Loop until full or true EOF: a resampling provider may
+            // legitimately return a short read mid-file, and treating
+            // that as "finished" cut SFX off early.
+            var filled = 0;
+            while (filled < count)
+            {
+                var read = _normalized.Read(_scratch.AsSpan(filled, count - filled));
+                if (read <= 0) break;
+                filled += read;
+            }
+            for (var i = 0; i < filled; i++)
             {
                 var sample = _scratch[i] * _volume * master;
                 buffer[offset + i] += sample;
                 peak = Math.Max(peak, Math.Abs(sample));
             }
-            return read >= count;
+            return filled >= count;
         }
         public void Dispose() => _reader.Dispose();
     }
@@ -325,7 +371,9 @@ public sealed class SfxService : ISampleSource, IDisposable
         {
             var tmp = AppPaths.SfxLibraryFile + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(data, JsonOptions));
-            if (File.Exists(AppPaths.SfxLibraryFile))
+            // Same guard as SettingsStore: never rotate a corrupt main
+            // file over the good .bak.
+            if (SettingsStore.IsValidJsonObjectFile(AppPaths.SfxLibraryFile))
                 File.Copy(AppPaths.SfxLibraryFile, AppPaths.SfxLibraryFile + ".bak", overwrite: true);
             File.Move(tmp, AppPaths.SfxLibraryFile, overwrite: true);
         }

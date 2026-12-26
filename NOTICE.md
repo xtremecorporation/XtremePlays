@@ -1,4 +1,4 @@
-# Third-party notices — X-TREME PLAY'S 3.0.5
+# Third-party notices — X-TREME PLAY'S 3.0.6
 
 X-TREME PLAY'S itself is licensed under the PolyForm Noncommercial License 1.0.0 (see `LICENSE`). The components below
 keep their own licenses; this file is the credit record, and the same

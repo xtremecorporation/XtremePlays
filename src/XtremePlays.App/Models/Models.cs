@@ -48,11 +48,21 @@ public sealed class AppPreferences
     public bool LaunchToMiniPlayer { get; set; }
     public bool MonitorEnabled { get; set; } = true;
     /// <summary>Device SFX/Downloads and the sharing monitor play on.
-    /// Null = system default (the same output browser music uses).</summary>
+    /// Null = system default (the same output browser music uses).
+    /// 3.0.6: one unified "Hearing output" — this and
+    /// BrowserOutputDeviceId are always saved as the same device.</summary>
     public string? ListenOutputDeviceId { get; set; }
     /// <summary>Device browser/WebView music plays on (applied in-page via
-    /// setSinkId). Null = system default.</summary>
+    /// setSinkId). Null = system default. Kept in sync with
+    /// ListenOutputDeviceId by the unified Hearing output selector.</summary>
     public string? BrowserOutputDeviceId { get; set; }
+    /// <summary>Friendly name of the hearing device at save time. The
+    /// browser route matches setSinkId devices by label, and it must work
+    /// on the first page load — before Audio Studio has enumerated
+    /// endpoints — so the name is persisted next to the id instead of
+    /// being looked up in a possibly-empty endpoint list.</summary>
+    public string? ListenOutputDeviceName { get; set; }
+    public string? BrowserOutputDeviceName { get; set; }
     public bool NoiseReductionEnabled { get; set; } = true;
     public bool QuickMute { get; set; }
     public List<string> PinnedServiceIds { get; set; } = ["youtube", "youtube-music", "spotify"];

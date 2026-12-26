@@ -148,8 +148,8 @@ public partial class ShellWindow
 
     // ------------------------------------------------------------ SFX
     private List<SfxSound> VisibleSfxSounds() => _sfx.Sounds
-        .Where(s => _sfxCategory == "All" || s.Category == _sfxCategory ||
-                    (_sfxCategory == "Favourites" && _prefs.FavoriteSfxIds.Contains(s.Id)))
+        .Where(s => SfxService.MatchesCategory(s, _sfxCategory,
+            id => _prefs.FavoriteSfxIds.Contains(id)))
         .ToList();
 
     private void PlaySfx(SfxSound sound)
@@ -193,6 +193,10 @@ public partial class ShellWindow
             _sfx.PlaybackStateChanged += (_, _) =>
                 Dispatcher.BeginInvoke(UpdateSfxPlayButtons);
         }
+        // Chips come from the actual sounds (see SfxService.CategoriesFor);
+        // if the selected category vanished (pack removed), fall back to All.
+        var sfxCategories = SfxService.CategoriesFor(_sfx.Sounds);
+        if (!sfxCategories.Contains(_sfxCategory)) _sfxCategory = "All";
         // Reuse the built panel when nothing it shows has changed
         // (favourites and volume update in place, play state updates
         // buttons only — see ToggleSfxFavourite/SetSfxVolumePercent/
@@ -217,7 +221,7 @@ public partial class ShellWindow
         _sfxHeartButtons.Clear();
         SfxContent.Children.Clear();
         var categories = new WrapPanel();
-        foreach (var category in new[] { "All", "Reactions", "Gaming", "Memes", "Nature", "Custom", "Favourites" })
+        foreach (var category in sfxCategories)
         {
             var name = category;
             categories.Children.Add(CompactChipBtn(Btn(name, () => { _sfxCategory = name; BuildSfxPanel(); },

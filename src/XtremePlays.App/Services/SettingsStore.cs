@@ -55,7 +55,12 @@ public sealed class SettingsStore
                 await JsonSerializer.SerializeAsync(stream, preferences, JsonOptions, ct);
                 await stream.FlushAsync(ct);
             }
-            if (File.Exists(AppPaths.SettingsFile))
+            // Rotate the previous file into .bak ONLY if it is still
+            // valid JSON. After a corrupt-main load (prefs restored from
+            // .bak), the first save used to copy the corrupt main over
+            // the good .bak — a crash before the Move then left both
+            // files corrupt and everything fell back to defaults.
+            if (IsValidJsonObjectFile(AppPaths.SettingsFile))
                 File.Copy(AppPaths.SettingsFile, AppPaths.SettingsBackupFile, overwrite: true);
             File.Move(tmp, AppPaths.SettingsFile, overwrite: true);
         }
@@ -66,12 +71,35 @@ public sealed class SettingsStore
         }
     }
 
-    /// <summary>Export a settings backup the user can keep/restore manually.</summary>
+    /// <summary>Export a settings backup the user can keep/restore manually.
+    /// Exports the main file when valid, else the .bak; throws when
+    /// neither is readable so the caller can say so instead of handing
+    /// the user a corrupt "backup".</summary>
     public async Task ExportBackupAsync(string destination, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
-        try { File.Copy(AppPaths.SettingsFile, destination, overwrite: true); }
+        try
+        {
+            var source = IsValidJsonObjectFile(AppPaths.SettingsFile)
+                ? AppPaths.SettingsFile
+                : IsValidJsonObjectFile(AppPaths.SettingsBackupFile)
+                    ? AppPaths.SettingsBackupFile
+                    : throw new InvalidDataException(
+                        "No readable settings file to export yet. Change any setting, then try again.");
+            File.Copy(source, destination, overwrite: true);
+        }
         finally { _writeLock.Release(); }
+    }
+
+    internal static bool IsValidJsonObjectFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            return doc.RootElement.ValueKind == JsonValueKind.Object;
+        }
+        catch { return false; }
     }
 
     public static AppPreferences Normalize(AppPreferences? prefs)
@@ -92,6 +120,10 @@ public sealed class SettingsStore
         r.MonitorOutputIds = r.ListenOutputDeviceId is null ? [] : [r.ListenOutputDeviceId];
         r.BrowserOutputDeviceId = string.IsNullOrWhiteSpace(r.BrowserOutputDeviceId)
             ? null : r.BrowserOutputDeviceId.Trim();
+        r.ListenOutputDeviceName = string.IsNullOrWhiteSpace(r.ListenOutputDeviceName)
+            ? null : r.ListenOutputDeviceName.Trim()[..Math.Min(r.ListenOutputDeviceName.Trim().Length, 256)];
+        r.BrowserOutputDeviceName = string.IsNullOrWhiteSpace(r.BrowserOutputDeviceName)
+            ? null : r.BrowserOutputDeviceName.Trim()[..Math.Min(r.BrowserOutputDeviceName.Trim().Length, 256)];
         r.VoiceVolumePercent = Math.Clamp(r.VoiceVolumePercent, 0, 200);
         r.MusicVolumePercent = Math.Clamp(r.MusicVolumePercent, 0, 200);
         r.MasterVolumePercent = Math.Clamp(r.MasterVolumePercent, 0, 200);

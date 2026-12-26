@@ -110,6 +110,7 @@ public partial class ShellWindow
             Btn("Reset preferences", ResetPreferences, "DangerButton")));
         SettingsContent.Children.Add(Card(data));
 
+
         SettingsContent.Children.Add(UpdateCard());
     }
 
@@ -176,9 +177,18 @@ public partial class ShellWindow
             Filter = "JSON (*.json)|*.json"
         };
         if (dialog.ShowDialog(this) != true) return;
-        await SavePreferencesAsync();
-        await _settingsStore.ExportBackupAsync(dialog.FileName);
-        ShowToast("Settings backup exported.");
+        try
+        {
+            await SavePreferencesAsync();
+            await _settingsStore.ExportBackupAsync(dialog.FileName);
+            ShowToast("Settings backup exported.");
+        }
+        catch (Exception ex)
+        {
+            // async void: an unhandled throw here would crash the app.
+            CrashLog.Write("ExportSettingsBackup", ex);
+            ShowToast($"Could not export settings backup: {ex.Message}");
+        }
     }
 
     private void ClearBrowserData()
@@ -234,7 +244,7 @@ public partial class ShellWindow
         var panel = new StackPanel();
         panel.Children.Add(Text("Updates", "CardTitle"));
         panel.Children.Add(Text(
-            $"Current version 3.0.5. {_updateStatus}" +
+            $"Current version 3.0.6. {_updateStatus}" +
             (AppPaths.IsPortable ? " Portable mode never self-updates — download Full Setup for a new version." : string.Empty)));
         var actions = Row(Btn("Check for updates", () => _ = CheckForUpdatesAsync(quiet: false), "PrimaryButton"));
         if (_pendingUpdate is not null)
@@ -313,6 +323,7 @@ public partial class ShellWindow
         }
     }
 
+
     private void BuildAboutPanel()
     {
         AboutContent.Children.Clear();
@@ -359,7 +370,7 @@ public partial class ShellWindow
         };
         heroText.Children.Add(Crisp("X-TREME PLAY'S", 22, FontWeights.ExtraBold,
             Brushes.White, new Thickness(0)));
-        heroText.Children.Add(Crisp("Your Music. Your Space. Your Play.  ·  Version 3.0.5",
+        heroText.Children.Add(Crisp("Your Music. Your Space. Your Play.  ·  Version 3.0.6",
             13, FontWeights.SemiBold, Brushes.White, new Thickness(0, 3, 0, 0)));
         heroRow.Children.Add(heroText);
         hero.Child = heroRow;

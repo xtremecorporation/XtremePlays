@@ -9,18 +9,38 @@
 ;   and in-app auto-updates keep working exactly as before. Inno adds
 ;   the VB-CABLE component, WebView2 runtime check, shortcut choices
 ;   and the registered uninstaller with options.
-;   Uninstall runs Velopack's "Update.exe uninstall --silent" (which
-;   removes app files/shortcuts and fires the app's goodbye hook), then
-;   applies the user's tick choices, then opens the thank-you page.
+;
+;   ORDER IS CRITICAL (3.0.6 bug): Velopack Setup replaces the whole
+;   target folder -- over a non-empty folder it renames the folder
+;   aside and deletes it on success. The payload therefore runs at
+;   ssInstall, BEFORE Inno writes any file, shortcut, registry entry
+;   or unins000.exe/unins000.dat into {app}. Running it at
+;   ssPostInstall (the old code) deleted Inno's own uninstaller and
+;   LICENSE/NOTICE copies, leaving a Control Panel entry pointing at
+;   a missing unins000.exe -- and the old code then deleted Velopack's
+;   working entry too, so nothing could uninstall the app.
+;   Velopack's registry entry is only removed at ssPostInstall, after
+;   Inno's uninstaller files and registry entry are verified present.
+;
+;   Uninstall removes the Velopack layout (current\, packages\,
+;   Update.exe, launcher stub) directly instead of running
+;   "Update.exe uninstall --silent": Velopack would delete the whole
+;   {app} folder including this uninstaller, and its goodbye hook
+;   would open the thank-you page even for silent uninstalls (and a
+;   second time next to the page opened here). Inno then applies the
+;   user's tick choices and opens the thank-you page once,
+;   non-silent only. User data in
+;   %LOCALAPPDATA%\XtremeCorporation\XtremePlays is outside {app}
+;   and is preserved unless the user ticks its removal.
 ;
 ; Build: packaging/build-inno-installer.ps1 passes the defines below.
-;   /DAppVersion=3.0.5
+;   /DAppVersion=3.0.6
 ;   /DVelopackSetupPath=<path to XtremePlays-win-Setup.exe>
 ;   /DDriverPackagePath=<path to VBCABLE_Driver_Pack45.zip>
 ;   /DOutputDir=<folder for the finished Full Setup exe>
 
 #ifndef AppVersion
-  #define AppVersion "3.0.5"
+  #define AppVersion "3.0.6"
 #endif
 #ifndef VelopackSetupPath
   #error VelopackSetupPath define is required (see build-inno-installer.ps1)
@@ -69,6 +89,15 @@ WizardSmallImageFile=wizard-small-55.bmp,wizard-small-83.bmp,wizard-small-110.bm
 SetupIconFile=..\..\src\XtremePlays.App\Assets\XtremePlays.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
+; Explicit (these are also the defaults): the uninstaller must exist,
+; live in {app} beside the launcher, and be the registered Control
+; Panel / Settings entry. With PrivilegesRequired=lowest that entry
+; is HKCU\...\Uninstall\{AppId}_is1 -- a different key from
+; Velopack's HKCU\...\Uninstall\XtremePlays.
+Uninstallable=yes
+CreateUninstallRegKey=yes
+UninstallFilesDir={app}
+SetupLogging=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=XtremePlays-{#AppVersion}-Full-Setup
 Compression=lzma2/ultra64
@@ -100,8 +129,11 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescription: "Shortcuts:"; Components: main
 
 [Files]
-; Velopack payload: extracted to temp, run silently in [Code].
-Source: "{#VelopackSetupPath}"; DestDir: "{tmp}"; DestName: "XtremePlays-Velopack-Setup.exe"; Flags: deleteafterinstall ignoreversion; Components: main
+; Velopack payload: dontcopy + ExtractTemporaryFile in [Code] at
+; ssInstall, before Inno writes anything into {app} (see header).
+; Listed first so solid compression can extract it without first
+; decompressing the driver package.
+Source: "{#VelopackSetupPath}"; DestDir: "{tmp}"; DestName: "XtremePlays-Velopack-Setup.exe"; Flags: dontcopy ignoreversion; Components: main
 ; VB-CABLE official package, unchanged (donationware; see agreement).
 Source: "{#DriverPackagePath}"; DestDir: "{tmp}"; DestName: "VBCABLE_Driver_Pack45.zip"; Flags: deleteafterinstall ignoreversion; Components: vbcable
 ; License/credit records beside the launcher (survive Velopack updates,
@@ -121,7 +153,16 @@ Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait
 ; Inno's own copies next to the Velopack layout.
 Type: files; Name: "{app}\LICENSE.txt"
 Type: files; Name: "{app}\NOTICE.txt"
+Type: files; Name: "{app}\ThirdParty\*"
 Type: dirifempty; Name: "{app}\ThirdParty"
+; The Velopack layout itself (targeted names only -- never a
+; wildcard over {app}, and never the user-data folder, which lives
+; outside {app} and is handled by the uninstall tick choices).
+Type: filesandordirs; Name: "{app}\current"
+Type: filesandordirs; Name: "{app}\packages"
+Type: files; Name: "{app}\Update.exe"
+Type: files; Name: "{app}\{#AppExeName}"
+Type: files; Name: "{app}\sq.version"
 Type: dirifempty; Name: "{app}"
 
 [Code]
@@ -129,6 +170,9 @@ const
   DriverServiceKey = 'SYSTEM\CurrentControlSet\Services\VBAudioVACMME';
   WebViewRuntimeKey = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
   VelopackUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\XtremePlays';
+  { Inno's own entry: AppId (above) plus the "_is1" suffix Inno
+    appends. Keep in sync with AppId; never change either. }
+  InnoUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7E4B1C2A-9D3F-4A6E-B5C1-2F8A0D6E4B91}_is1';
   LegacyUninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\XtremePlays';
 
 var
@@ -184,6 +228,90 @@ begin
     Result := -1;
 end;
 
+{ True when Dir exists and holds anything besides '.'/'..'. }
+function DirHasEntries(const Dir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(AddBackslash(Dir) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          Result := True;
+          Break;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+{ A folder Velopack may replace wholesale: a previous install of
+  this app (Velopack layout, Inno uninstaller, or just the license
+  copies an earlier uninstall left behind). Anything else non-empty
+  is refused, because Velopack Setup deletes the whole target
+  folder's previous contents (see header). }
+function IsReplaceableInstallDir(const Dir: String): Boolean;
+begin
+  Result :=
+    (FileExists(AddBackslash(Dir) + 'Update.exe') and
+     DirExists(AddBackslash(Dir) + 'current')) or
+    FileExists(AddBackslash(Dir) + 'unins000.exe') or
+    (FileExists(AddBackslash(Dir) + 'LICENSE.txt') and
+     FileExists(AddBackslash(Dir) + 'NOTICE.txt'));
+end;
+
+{ '' when Dir is a safe install target, else the reason it is not.
+  Checked on the directory page and again at ssInstall, so silent
+  installs (/DIR=...) cannot bypass it. }
+function InstallDirProblem(const Dir: String): String;
+var
+  Clean, Lower: String;
+begin
+  Result := '';
+  Clean := RemoveBackslashUnlessRoot(Trim(Dir));
+  Lower := Lowercase(Clean);
+  if (Clean = '') or (Length(Clean) <= 3) then
+    Result := 'Please choose a folder for X-TREME PLAY''S ' +
+      '(the default is recommended), not a drive root.'
+  else if (Pos(Lowercase(ExpandConstant('{commonpf}')), Lower) = 1) or
+          (Pos(Lowercase(ExpandConstant('{win}')), Lower) = 1) or
+          (Lower = Lowercase(ExpandConstant('{localappdata}'))) or
+          (Lower = Lowercase(ExpandConstant('{userappdata}'))) or
+          (Lower = Lowercase(ExpandConstant('{%USERPROFILE}'))) then
+    { Velopack updates run as the signed-in user, so the folder must
+      be writable without administrator rights -- and it must be a
+      dedicated app folder, never a shared profile/system folder
+      Velopack would replace wholesale. }
+    Result := 'Please choose a dedicated folder inside your user ' +
+      'account (the default is recommended). X-TREME PLAY''S ' +
+      'updates itself automatically, which needs a folder Windows ' +
+      'lets your account write to without administrator permission.'
+  else if DirExists(Clean) and DirHasEntries(Clean) and
+          (not IsReplaceableInstallDir(Clean)) then
+    Result := 'The folder "' + Clean + '" already contains other ' +
+      'files. Please choose a new or empty folder for ' +
+      'X-TREME PLAY''S (the default is recommended), so setup ' +
+      'cannot disturb anything else in that folder.';
+end;
+
+{ True only when Inno's uninstaller files are on disk in {app} AND
+  Inno's Control Panel entry exists. Velopack's entry must never be
+  removed before this holds, or no working uninstaller remains. }
+function InnoUninstallerReady: Boolean;
+var
+  UninstallExe: String;
+begin
+  UninstallExe := ExpandConstant('{uninstallexe}');
+  Result := FileExists(UninstallExe) and
+    FileExists(ChangeFileExt(UninstallExe, '.dat')) and
+    RegKeyExists(HKCU, InnoUninstallKey);
+end;
+
 { ---------- install steps ---------- }
 
 procedure InstallWebViewRuntimeIfNeeded;
@@ -219,12 +347,17 @@ begin
       'microsoft.com and retry.');
 end;
 
+{ Runs at ssInstall, before Inno writes files/shortcuts/registry/
+  unins000.* into {app}: Velopack Setup replaces the whole target
+  folder, so anything Inno wrote there first would be deleted
+  (the 3.0.6 bug -- see header). }
 procedure InstallAppPayload;
 var
   ResultCode: Integer;
   Launcher: String;
 begin
   SetStatus('Installing X-TREME PLAY''S...');
+  ExtractTemporaryFile('XtremePlays-Velopack-Setup.exe');
   if not RunAndWait(ExpandConstant('{tmp}\XtremePlays-Velopack-Setup.exe'),
        '--silent --installto "' + ExpandConstant('{app}') + '"',
        ExpandConstant('{tmp}'), ResultCode) then
@@ -233,19 +366,43 @@ begin
     RaiseException('The app installer exited with code ' +
       IntToStr(ResultCode) + '. Close X-TREME PLAY''S if it is ' +
       'running, then run setup again.');
-  Launcher := ExpandConstant('{app}\X-TREME PLAY''S.exe');
-  if not FileExists(Launcher) then
-    RaiseException('Setup finished but the app launcher was not found ' +
-      'at ' + Launcher + '. Run setup again.');
-  { Velopack registers its own uninstall entry; this wizard's entry
-    (with options) is the one users should see, so remove Velopack's.
-    The app re-checks this on startup after auto-updates. }
-  RegDeleteKeyIncludingSubkeys(HKCU, VelopackUninstallKey);
-  { Velopack always creates both shortcuts; honour the tick choices. }
+  Launcher := ExpandConstant('{app}\{#AppExeName}');
+  if (not FileExists(Launcher)) or
+     (not FileExists(ExpandConstant('{app}\Update.exe'))) or
+     (not DirExists(ExpandConstant('{app}\current'))) then
+    RaiseException('Setup finished but the app was not found at ' +
+      ExpandConstant('{app}') + '. Run setup again.');
+  { Velopack's own uninstall entry is deliberately left in place
+    here: Inno's entry does not exist yet at ssInstall. It is
+    removed at ssPostInstall once Inno's uninstaller is verified
+    (VerifyUninstallerRegistered), so a failed install can never
+    leave the app with no working uninstaller. }
+  { Velopack always creates both shortcuts; honour the tick choices.
+    Inno's [Icons] entries, created after ssInstall, re-create the
+    ticked ones pointing at the same launcher. }
   if not WizardIsTaskSelected('desktopicon') then
-    DeleteFile(ExpandConstant('{userdesktop}\X-TREME PLAY''S.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
   if not WizardIsTaskSelected('startmenuicon') then
-    DeleteFile(ExpandConstant('{userprograms}\X-TREME PLAY''S.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
+end;
+
+{ Runs at ssPostInstall, after Inno has written its files, icons,
+  registry entry and unins000.exe/.dat into {app}. Fails the whole
+  setup (leaving Velopack's entry as the working uninstaller) if
+  Inno's uninstaller is not verifiably registered; only then is
+  Velopack's duplicate entry removed. The app re-checks this on
+  startup after auto-updates, with the same guard. }
+procedure VerifyUninstallerRegistered;
+begin
+  if not InnoUninstallerReady then
+    RaiseException('Setup could not register the uninstaller in ' +
+      ExpandConstant('{app}') + '. The app is installed and can ' +
+      'still be removed from Windows Settings; run Full Setup ' +
+      'again to repair the uninstaller.');
+  RegDeleteKeyIncludingSubkeys(HKCU, VelopackUninstallKey);
+  Log('Inno uninstaller verified at ' +
+    ExpandConstant('{uninstallexe}') +
+    '; Velopack duplicate entry removed.');
 end;
 
 procedure InstallDriverIfSelected;
@@ -315,7 +472,7 @@ procedure RemoveLegacyMachineInstallIfPresent;
 var
   LegacyDir: String;
 begin
-  LegacyDir := ExpandConstant('{commonpf}\X-TREME PLAY''S');
+  LegacyDir := ExpandConstant('{commonpf}\{#AppName}');
   if (not DirExists(LegacyDir)) and
      (not RegKeyExists(HKLM, LegacyUninstallKey)) then
     Exit;
@@ -337,35 +494,42 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Problem: String;
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssInstall then
   begin
+    { Before Inno writes anything into {app} (see header): validate
+      the target (silent installs skip the directory page), then
+      let Velopack replace the folder. Inno's files, icons,
+      registry entry and unins000.* are written afterwards and
+      therefore survive. }
+    Problem := InstallDirProblem(ExpandConstant('{app}'));
+    if Problem <> '' then
+      RaiseException(Problem);
     RemoveLegacyMachineInstallIfPresent;
     InstallWebViewRuntimeIfNeeded;
     InstallAppPayload;
+  end
+  else if CurStep = ssPostInstall then
+  begin
     InstallDriverIfSelected;
+    VerifyUninstallerRegistered;
     SetStatus('Setup complete. The app will check for updates automatically.');
   end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
-  Dir: String;
+  Problem: String;
 begin
   Result := True;
   if CurPageID = wpSelectDir then
   begin
-    Dir := Lowercase(WizardForm.DirEdit.Text);
-    { Velopack updates run as the signed-in user, so the folder must be
-      writable without administrator rights. }
-    if (Pos(Lowercase(ExpandConstant('{commonpf}')), Dir) = 1) or
-       (Pos(Lowercase(ExpandConstant('{win}')), Dir) = 1) then
+    Problem := InstallDirProblem(WizardForm.DirEdit.Text);
+    if Problem <> '' then
     begin
-      SuppressibleMsgBox('Please choose a folder inside your user ' +
-        'account (the default is recommended). X-TREME PLAY''S ' +
-        'updates itself automatically, which needs a folder Windows ' +
-        'lets your account write to without administrator permission.',
-        mbError, MB_OK, IDOK);
+      SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
       Result := False;
     end;
   end;
@@ -384,7 +548,7 @@ var
   Form: TSetupForm;
   IntroLabel: TNewStaticText;
   SettingsCheck, DownloadsCheck, DriverCheck: TNewCheckBox;
-  UninstallButton, CancelButton: TButton;
+  UninstallButton, CancelButton: TNewButton;
 begin
   RemoveSettings := False;
   RemoveDownloads := False;
@@ -394,7 +558,15 @@ begin
     Exit;
   { Classic uninstall options dialog. Everything starts unticked:
     user data and the shared driver stay unless explicitly chosen. }
-  Form := CreateCustomForm(ScaleX(430), ScaleY(238), False, False);
+#if Ver >= EncodeVer(6,6,0)
+  { Inno Setup 6.6+: size is given upfront (ClientWidth/Height are
+    read-only) and must not be pre-scaled. }
+  Form := CreateCustomForm(430, 238, False, False);
+#else
+  Form := CreateCustomForm;
+  Form.ClientWidth := ScaleX(430);
+  Form.ClientHeight := ScaleY(238);
+#endif
   try
     Form.Caption := 'Uninstall X-TREME PLAY''S';
     Form.BorderStyle := bsDialog;
@@ -442,7 +614,7 @@ begin
     DriverCheck.Checked := False;
     DriverCheck.Enabled := DriverInstalled;
 
-    UninstallButton := TButton.Create(Form);
+    UninstallButton := TNewButton.Create(Form);
     UninstallButton.Parent := Form;
     UninstallButton.Left := ScaleX(238);
     UninstallButton.Top := ScaleY(192);
@@ -452,7 +624,7 @@ begin
     UninstallButton.ModalResult := mrOk;
     UninstallButton.Default := True;
 
-    CancelButton := TButton.Create(Form);
+    CancelButton := TNewButton.Create(Form);
     CancelButton.Parent := Form;
     CancelButton.Left := ScaleX(334);
     CancelButton.Top := ScaleY(192);
@@ -476,24 +648,34 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  ResultCode: Integer;
   DataDir: String;
   ErrorCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    { Velopack removes the app files/shortcuts and fires the app's
-      goodbye hook. Wait for it before applying the tick choices. }
-    if FileExists(ExpandConstant('{app}\Update.exe')) then
-      Exec(ExpandConstant('{app}\Update.exe'), 'uninstall --silent',
-        ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated,
-        ResultCode);
-    DeleteFile(ExpandConstant('{userdesktop}\X-TREME PLAY''S.lnk'));
-    DeleteFile(ExpandConstant('{userprograms}\X-TREME PLAY''S.lnk'));
+    { Shortcuts and Velopack's registry entry go now; Inno then
+      removes its logged files/icons/entry plus the Velopack layout
+      listed in [UninstallDelete]. "Update.exe uninstall" is
+      deliberately NOT run: Velopack deletes the whole {app} folder
+      (including this uninstaller) and its goodbye hook would open
+      the thank-you page even for silent uninstalls. The hook only
+      opens that page, which is opened once below instead. }
+    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
     RegDeleteKeyIncludingSubkeys(HKCU, VelopackUninstallKey);
   end
   else if CurUninstallStep = usPostUninstall then
   begin
+    { Belt and braces for anything [UninstallDelete] could not
+      remove (e.g. a file was briefly locked): the Velopack layout
+      by exact name, then {app} itself only if now empty. User
+      data is outside {app} and untouched unless ticked below. }
+    DelTree(ExpandConstant('{app}\current'), True, True, True);
+    DelTree(ExpandConstant('{app}\packages'), True, True, True);
+    DeleteFile(ExpandConstant('{app}\Update.exe'));
+    DeleteFile(ExpandConstant('{app}\{#AppExeName}'));
+    DeleteFile(ExpandConstant('{app}\sq.version'));
+    RemoveDir(ExpandConstant('{app}'));
     DataDir := ExpandConstant('{localappdata}\XtremeCorporation\XtremePlays');
     if RemoveDownloads then
       DelTree(DataDir + '\Downloads', True, True, True);
@@ -523,9 +705,9 @@ begin
         'Select-Object -First 1; ' +
         'if ($u) { Start-Process $u.FullName -Verb RunAs -Wait }');
     end;
-    { Thank-you page, non-blocking. The app's Velopack goodbye hook
-      opens the same page; opening it here too covers uninstalls where
-      the hook cannot run. Silent uninstalls never open a browser. }
+    { Thank-you page, once, non-blocking. Silent uninstalls never
+      open a browser. (Velopack-only uninstalls, without this
+      wizard, open the same page from the app's goodbye hook.) }
     if not UninstallSilent then
       ShellExec('open', '{#UninstallUrl}', '', '', SW_SHOW, ewNoWait,
         ErrorCode);

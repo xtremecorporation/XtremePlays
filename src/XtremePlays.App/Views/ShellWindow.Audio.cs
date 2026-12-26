@@ -17,6 +17,20 @@ public partial class ShellWindow
     private IReadOnlyList<AudioEndpointInfo> _endpoints = [];
     private bool _endpointsLoaded;
     private string _audioStatus = string.Empty;
+    // VB-CABLE requirement prompt: shown only here in Audio Studio
+    // (and from Start sharing), never at launch. "Later" silences the
+    // card for this session; the permanent install button stays in
+    // Settings and in the Output card below.
+    // Unified hearing output: selection is pending until Save & Apply,
+    // which applies everywhere immediately (no Start Sharing needed).
+    private string? _pendingHearingId;
+    private bool _hearingDirty;
+    // Sharing start/restart serialization + fault auto-recovery budget.
+    private readonly SemaphoreSlim _sharingGate = new(1, 1);
+    private bool _sharingRestartPending;
+    private int _sharingFaultStreak;
+    private DateTime _lastSharingFaultAt = DateTime.MinValue;
+    private DateTime _lastBrowserCaptureRetryAt = DateTime.MinValue;
 
     private async void BuildAudioPanel()
     {
@@ -59,16 +73,17 @@ public partial class ShellWindow
         if (_prefs.SelectedAudioOutputId is not null &&
             outputs.FirstOrDefault(o => o.Id == _prefs.SelectedAudioOutputId) is { IsVirtualCable: false })
             _prefs.SelectedAudioOutputId = cable?.Id;
-        // Listen device must be a real speaker/headphone that still exists.
+        // Hearing device must be a real speaker/headphone that still
+        // exists; a vanished choice falls back to system default.
+        NormalizeHearingPrefs();
         if (_prefs.ListenOutputDeviceId is not null &&
             outputs.FirstOrDefault(o => o.Id == _prefs.ListenOutputDeviceId) is not { IsVirtualCable: false })
         {
-            _prefs.ListenOutputDeviceId = null;
-            _prefs.MonitorOutputIds = [];
+            SetHearingPrefs(null, null);
+            QueueSave();
         }
-        if (_prefs.BrowserOutputDeviceId is not null &&
-            outputs.FirstOrDefault(o => o.Id == _prefs.BrowserOutputDeviceId) is not { IsVirtualCable: false })
-            _prefs.BrowserOutputDeviceId = null;
+        if (!_hearingDirty)
+            _pendingHearingId = _prefs.ListenOutputDeviceId ?? "";
 
         // Sources — one small microphone dropdown; browser + soundboard automatic
         var sources = new StackPanel();
@@ -78,17 +93,33 @@ public partial class ShellWindow
         sources.Children.Add(ThemedDropdown(
             microphones.Select(m => (m.Id, m.Name)).ToList(), selectedMicId,
             microphones.Count == 0 ? "No microphone found" : "Select microphone",
-            !_sharing && microphones.Count > 0,
-            id => { _prefs.SelectedMicrophoneIds = [id]; QueueSave(); }));
+            microphones.Count > 0,
+            id =>
+            {
+                _prefs.SelectedMicrophoneIds = [id];
+                _prefs.SelectedMicrophoneId = id;
+                QueueSave();
+                var name = microphones.FirstOrDefault(m => m.Id == id)?.Name ?? "microphone";
+                if (_sharing)
+                {
+                    ShowToast($"Microphone: {name}. Reconnecting sharing…");
+                    _ = RestartSharingAsync("microphone changed");
+                }
+                else ShowToast($"Microphone: {name}");
+            }));
         var browserChip = Chip(_sharing ? "LIVE" : "AUTO", gradient: _sharing);
         browserChip.Margin = new Thickness(0);
         sources.Children.Add(CompactSettingRow("Browser music", "Automatic — in-app music joins the mix.", browserChip));
         var sfxChip = Chip("AUTO", gradient: false);
         sfxChip.Margin = new Thickness(0);
-        sources.Children.Add(CompactSettingRow("Soundboard", "Automatic — SFX and Downloads join the mix.", sfxChip));
+        sources.Children.Add(CompactSettingRow("Soundboard", "Automatic — SFX joins the mix (music mute does not stop SFX). Downloads join as music.", sfxChip));
         sources.Children.Add(CompactSettingRow("AI noise reduction",
-            "RNNoise AI removes fan/room noise from your voice. Applies when sharing starts.",
-            Toggle(_prefs.NoiseReductionEnabled, v => { _prefs.NoiseReductionEnabled = v; QueueSave(); })));
+            "RNNoise AI removes fan/room noise from your voice.",
+            Toggle(_prefs.NoiseReductionEnabled, v =>
+            {
+                _prefs.NoiseReductionEnabled = v; QueueSave();
+                if (_sharing) _ = RestartSharingAsync("noise reduction changed");
+            })));
         AudioContent.Children.Add(CompactCard(sources));
 
         // Levels — Master / Music / Voice / Soundboard
@@ -105,49 +136,52 @@ public partial class ShellWindow
         levels.Children.Add(new VisualizerControl { BarCount = 28, Height = 24, Margin = new Thickness(0, 4, 0, 0) });
         AudioContent.Children.Add(CompactCard(levels));
 
-        // Hearing — two independent output selectors. SFX and browser
-        // music can play on the same device or different ones.
+        // Hearing — ONE output for everything the user hears: browser
+        // music, SFX, Downloads and the sharing monitor. Select, then
+        // Save & Apply: it takes effect immediately, sharing or not —
+        // Start Sharing is never required to change where you hear.
         var hearing = new StackPanel();
         hearing.Children.Add(SectionTitle("Hearing"));
         var realOutputs = outputs.Where(o => !o.IsVirtualCable).ToList();
-        hearing.Children.Add(CaptionLabel("Sound Effects output"));
-        var sfxItems = new List<(string, string)> { ("", "System default (Windows)") };
-        sfxItems.AddRange(realOutputs.Select(o => (o.Id, o.Name)));
-        hearing.Children.Add(ThemedDropdown(sfxItems,
-            _prefs.ListenOutputDeviceId ?? "", "System default (Windows)", true,
+        hearing.Children.Add(CaptionLabel("Hearing output — you hear browser music, SFX and Downloads here"));
+        var hearingItems = new List<(string, string)> { ("", "System default (Windows)") };
+        hearingItems.AddRange(realOutputs.Select(o => (o.Id, o.Name)));
+        hearing.Children.Add(ThemedDropdown(hearingItems,
+            _pendingHearingId ?? "", "System default (Windows)", true,
             id =>
             {
-                _prefs.ListenOutputDeviceId = id.Length > 0 ? id : null;
-                _prefs.MonitorOutputIds = id.Length > 0 ? [id] : [];
-                QueueSave();
-                _localMonitor.PreferredDeviceId = _prefs.ListenOutputDeviceId;
-                var name = sfxItems.FirstOrDefault(i => i.Item1 == id).Item2 ?? "System default";
-                if (!_sharing)
-                {
-                    _localMonitor.Restart();
-                    if (!_localMonitor.IsRunning) _localMonitor.Start();
-                    ShowToast($"Sound Effects output: {name}");
-                }
-                else ShowToast($"Sound Effects output: {name}. Sharing monitor switches next time sharing starts.");
-                CrashLog.Step($"SFX output selected '{name}' sharing={_sharing}");
+                _pendingHearingId = id;
+                _hearingDirty = id != (_prefs.ListenOutputDeviceId ?? "");
+                BuildAudioPanel();
             }));
-        hearing.Children.Add(CaptionLabel("Browser Music output"));
-        var browserItems = new List<(string, string)> { ("", "System default (Windows)") };
-        browserItems.AddRange(realOutputs.Select(o => (o.Id, o.Name)));
-        hearing.Children.Add(ThemedDropdown(browserItems,
-            _prefs.BrowserOutputDeviceId ?? "", "System default (Windows)", true,
-            id =>
-            {
-                _prefs.BrowserOutputDeviceId = id.Length > 0 ? id : null;
-                QueueSave();
-                var name = id.Length > 0
-                    ? realOutputs.FirstOrDefault(o => o.Id == id)?.Name : null;
-                _ = ApplyBrowserOutputAsync(name, toast: true);
-                CrashLog.Step($"Browser music output selected '{name ?? "System default"}'");
-            }));
+        var saveHearing = CompactBtn(
+            _hearingDirty ? "Save & Apply hearing output" : "Hearing output saved",
+            () => _ = SaveHearingAsync(),
+            _hearingDirty ? "PrimaryButton" : "GlassButton", height: 40, fontSize: 13.5);
+        saveHearing.IsEnabled = _hearingDirty;
+        var saveRow = Row(saveHearing);
+        saveRow.Margin = new Thickness(0, 0, 0, 10);
+        hearing.Children.Add(saveRow);
+        var hearingName = _prefs.ListenOutputDeviceId is null
+            ? $"System default ({AudioEndpointDiscovery.ResolveListenRenderEndpoint()?.Name ?? "Windows"})"
+            : _prefs.ListenOutputDeviceName
+              ?? realOutputs.FirstOrDefault(o => o.Id == _prefs.ListenOutputDeviceId)?.Name
+              ?? "chosen device";
+        var micName = microphones.FirstOrDefault(m => m.Id == selectedMicId)?.Name ?? "no microphone";
+        var routing = Text(
+            $"You hear: {hearingName} — browser music + SFX + Downloads.\n" +
+            $"Call / Discord hears: {cable?.Name ?? "virtual cable (not installed)"} — your voice + music + SFX. " +
+            "In Discord, choose CABLE Output as the microphone.\n" +
+            $"Microphone: {micName}.", "CaptionText");
+        routing.Margin = new Thickness(0, 0, 0, 10);
+        hearing.Children.Add(routing);
         hearing.Children.Add(CompactSettingRow("Monitor while sharing",
-            "Hear the music and SFX yourself on the Sound Effects output while sharing. Your voice is excluded, so no feedback.",
-            Toggle(_prefs.MonitorEnabled, v => { _prefs.MonitorEnabled = v; QueueSave(); })));
+            "Hear the music and SFX yourself on the hearing output while sharing. Your voice is excluded, so no feedback.",
+            Toggle(_prefs.MonitorEnabled, v =>
+            {
+                _prefs.MonitorEnabled = v; QueueSave();
+                if (_sharing) _ = RestartSharingAsync("monitor changed");
+            })));
         AudioContent.Children.Add(CompactCard(hearing));
 
         // Output — call cable
@@ -157,10 +191,19 @@ public partial class ShellWindow
         output.Children.Add(ThemedDropdown(
             outputs.Where(o => o.IsVirtualCable).Select(o => (o.Id, o.Name)).ToList(), _prefs.SelectedAudioOutputId,
             outputs.Count == 0 ? "No output devices found" : "Select call output",
-            !_sharing && outputs.Count > 0,
-            id => { _prefs.SelectedAudioOutputId = id; QueueSave(); }));
-        if (cable is null)
-            output.Children.Add(CaptionLabel("VB-CABLE not detected. Install it with Full Setup, then refresh devices."));
+            outputs.Count > 0,
+            id =>
+            {
+                _prefs.SelectedAudioOutputId = id; QueueSave();
+                if (_sharing)
+                {
+                    ShowToast("Call output changed. Reconnecting sharing…");
+                    _ = RestartSharingAsync("call output changed");
+                }
+            }));
+        output.Children.Add(CaptionLabel(cable is null
+            ? "VB-CABLE not detected. Install it from Full Setup to share audio into calls."
+            : "VB-CABLE detected. In your call app, choose CABLE Output as the microphone."));
         output.Children.Add(CompactSettingRow("Quick mute voice",
             $"Hotkey {_prefs.VoiceMuteHotkey}. Music hotkey {_prefs.MusicMuteHotkey}. Rebind in Settings.",
             Toggle(_voiceMuted, v => SetVoiceMuted(v))));
@@ -788,34 +831,153 @@ public partial class ShellWindow
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
     }
 
+    // ------------------------------------------------------------ hearing prefs
+    /// <summary>One hearing device for browser music, SFX, Downloads and
+    /// the sharing monitor. Older builds saved SFX and browser outputs
+    /// separately; the SFX/listen choice wins and both are re-synced.</summary>
+    private void NormalizeHearingPrefs()
+    {
+        var id = _prefs.ListenOutputDeviceId ?? _prefs.BrowserOutputDeviceId;
+        var name = _prefs.ListenOutputDeviceName ?? _prefs.BrowserOutputDeviceName;
+        if (_prefs.ListenOutputDeviceId != id || _prefs.BrowserOutputDeviceId != id)
+            SetHearingPrefs(id, name);
+    }
+
+    private void SetHearingPrefs(string? id, string? name)
+    {
+        _prefs.ListenOutputDeviceId = id;
+        _prefs.BrowserOutputDeviceId = id;
+        _prefs.ListenOutputDeviceName = id is null ? null : name;
+        _prefs.BrowserOutputDeviceName = id is null ? null : name;
+        _prefs.MonitorOutputIds = id is null ? [] : [id];
+        _localMonitor.PreferredDeviceId = id;
+        _levelMeter.PreferredDeviceId = id;
+    }
+
+    /// <summary>Save &amp; Apply: persist immediately, then move every
+    /// audible path to the chosen device right now — local monitor
+    /// (SFX/Downloads), browser pages (setSinkId), and the sharing
+    /// monitor (router restart) — without touching Start Sharing.</summary>
+    private async Task SaveHearingAsync()
+    {
+        var id = string.IsNullOrEmpty(_pendingHearingId) ? null : _pendingHearingId;
+        var name = id is null ? null
+            : _endpoints.FirstOrDefault(o => o.Id == id)?.Name
+              ?? AudioEndpointDiscovery.GetEndpointName(id);
+        if (id is not null && !AudioEndpointDiscovery.IsEndpointActive(id))
+        {
+            ShowToast("That hearing device is no longer available. Refresh devices and choose again.");
+            _endpointsLoaded = false;
+            BuildAudioPanel();
+            return;
+        }
+        SetHearingPrefs(id, name);
+        _hearingDirty = false;
+        await SavePreferencesAsync(); // persisted now, not on a debounce
+        InvalidateSfxPanelCache();
+        CrashLog.Step($"Hearing output saved '{name ?? "System default"}' sharing={_sharing}");
+        if (_sharing)
+        {
+            await RestartSharingAsync("hearing output changed");
+        }
+        else
+        {
+            await _localMonitor.RestartAsync();
+            if (!_localMonitor.IsRunning) await _localMonitor.StartAsync();
+        }
+        var results = await ApplyBrowserOutputAsync(name, toast: false);
+        var browserNote = results.Count == 0 ? " Browser music applies when a service opens."
+            : results.Any(r => r.StartsWith("ok", StringComparison.Ordinal)) ? ""
+            : results.Any(r => r.StartsWith("no-labels", StringComparison.Ordinal))
+                ? " Browser music could not move (page hides device names); SFX/Downloads moved."
+            : results.Any(r => r.StartsWith("ambiguous", StringComparison.Ordinal))
+                ? " Browser music could not move (two devices share one name); SFX/Downloads moved."
+                : " Browser music applies on page reload.";
+        ShowToast($"Hearing output: {name ?? "System default"}.{browserNote}");
+        if (_currentPanel == "audio") BuildAudioPanel();
+        if (_currentPanel == "sfx") BuildSfxPanel();
+    }
+
+    // ------------------------------------------------------------ sharing lifecycle
+    private uint CurrentBrowserProcessId()
+    {
+        var webView = ActiveWebView() ?? _webViews.Values.FirstOrDefault();
+        if (webView?.CoreWebView2 is null) return 0;
+        try { return webView.CoreWebView2.BrowserProcessId; } catch { return 0; }
+    }
+
     private async Task StartSharingAsync()
+    {
+        _sharingFaultStreak = 0;
+        await _sharingGate.WaitAsync();
+        try
+        {
+            await StartSharingCoreAsync(restart: false);
+            // A device change during the start queued a restart.
+            while (_sharingRestartPending && _sharing)
+            {
+                _sharingRestartPending = false;
+                await StartSharingCoreAsync(restart: true);
+            }
+        }
+        finally { _sharingGate.Release(); }
+    }
+
+    /// <summary>Restart the router in place after a microphone, call
+    /// output, hearing, monitor, noise or device change. Coalesced:
+    /// rapid changes queue one extra restart, never a pile-up, and
+    /// sharing stays "live" from the user's point of view.</summary>
+    private async Task RestartSharingAsync(string reason)
+    {
+        if (!_sharing || _closingForReal) return;
+        if (!await _sharingGate.WaitAsync(0))
+        {
+            _sharingRestartPending = true;
+            return;
+        }
+        try
+        {
+            do
+            {
+                _sharingRestartPending = false;
+                if (!_sharing || _closingForReal) return;
+                CrashLog.Step($"Sharing restart: {reason}");
+                await StartSharingCoreAsync(restart: true);
+            } while (_sharingRestartPending);
+        }
+        finally { _sharingGate.Release(); }
+    }
+
+    private async Task StartSharingCoreAsync(bool restart)
     {
         try
         {
             if (_prefs.SelectedMicrophoneIds.Count == 0)
             {
                 ShowToast("Choose at least one microphone first.");
+                _sharing = false;
                 return;
             }
             if (string.IsNullOrWhiteSpace(_prefs.SelectedAudioOutputId))
             {
-                ShowToast("No virtual cable output selected. Install VB-CABLE with Full Setup.");
+                // Prompt in context, never block the rest of the app.
+                _audioStatus = "Audio sharing needs the VB-CABLE virtual cable. " +
+                               "Install it below, then press Start sharing again.";
+                _sharing = false;
+                BuildAudioPanel();
+                ShowToast("VB-CABLE is needed for audio sharing. See the card in Audio Studio.");
                 return;
             }
             // Browser process: the WebView2 browser process for the active
             // service (created on first open). 0 = none open yet; the router
-            // then skips browser capture. NEVER our own process: including
-            // it captures our monitor/cable output and re-mixes it (echo).
-            var browserPid = 0u;
-            var webView = ActiveWebView() ?? _webViews.Values.FirstOrDefault();
-            if (webView?.CoreWebView2 is not null)
-            {
-                try { browserPid = webView.CoreWebView2.BrowserProcessId; } catch { }
-            }
+            // then skips browser capture and CheckSharingBrowserProcess
+            // restarts sharing when a browser appears. NEVER our own
+            // process: including it captures our monitor/cable output and
+            // re-mixes it (echo).
+            var browserPid = CurrentBrowserProcessId();
             _localMonitor.Stop(); // one consumer pulls local sources at a time
-            // Monitor on but nothing selected: hear yourself on the real
-            // default output instead of silence (SFX/music stay audible).
             var monitorIds = new List<string>();
+            string? monitorName = null;
             if (_prefs.MonitorEnabled)
             {
                 var listen = AudioEndpointDiscovery.ResolveListenRenderEndpoint(
@@ -823,6 +985,7 @@ public partial class ShellWindow
                 if (listen is not null)
                 {
                     monitorIds = [listen.Id];
+                    monitorName = listen.Name;
                     CrashLog.Step($"Sharing monitor on '{listen.Name}'");
                 }
             }
@@ -833,12 +996,24 @@ public partial class ShellWindow
                 _prefs.VoiceVolumePercent / 100f, _prefs.MusicVolumePercent / 100f,
                 _prefs.MasterVolumePercent / 100f,
                 _voiceMuted, _musicMuted,
-                [_sfx, _downloads], _prefs.NoiseReductionEnabled);
+                [_downloads], [_sfx], _prefs.NoiseReductionEnabled);
+            if (!_router.IsRunning)
+            {
+                // Stopped while starting; stay stopped.
+                _sharing = false;
+                return;
+            }
             _sharing = true;
-            _audioStatus = "Sharing live. In your call app, choose the virtual cable as the microphone.";
+            _audioStatus = "Sharing live. In Discord, choose CABLE Output as the microphone." +
+                (monitorName is null ? " Monitor is off." : $" You hear music + SFX on {monitorName}.") +
+                (browserPid == 0
+                    ? " Open a music service and browser music joins automatically."
+                    : !_router.BrowserCaptureActive
+                        ? " Browser music capture is reconnecting…"
+                        : "");
             BuildNavigation();
-            BuildAudioPanel();
-            ShowToast("Audio sharing started.");
+            if (_currentPanel == "audio") BuildAudioPanel();
+            if (!restart) ShowToast("Audio sharing started.");
         }
         catch (Exception ex)
         {
@@ -846,13 +1021,18 @@ public partial class ShellWindow
             _sharing = false;
             _localMonitor.Start();
             _audioStatus = ex.Message;
-            BuildAudioPanel();
-            ShowToast($"Sharing could not start: {ex.Message}");
+            BuildNavigation();
+            if (_currentPanel == "audio") BuildAudioPanel();
+            ShowToast(restart
+                ? $"Sharing could not reconnect: {ex.Message}"
+                : $"Sharing could not start: {ex.Message}");
         }
     }
 
     private void StopSharing()
     {
+        _sharingFaultStreak = 0;
+        _sharingRestartPending = false;
         _router.Stop();
         _sharing = false;
         _localMonitor.Start();
@@ -862,6 +1042,107 @@ public partial class ShellWindow
         ShowToast("Audio sharing stopped.");
     }
 
+    /// <summary>Router device fault (mic unplugged, output invalidated,
+    /// browser process died): auto-reconnect a few times instead of
+    /// leaving _sharing=true on a dead router with only a toast.</summary>
+    private void OnRouterFaulted(string message)
+    {
+        if (!_sharing || _closingForReal)
+        {
+            ShowToast(message);
+            return;
+        }
+        _sharingFaultStreak++;
+        _lastSharingFaultAt = DateTime.UtcNow;
+        CrashLog.Step($"Sharing fault #{_sharingFaultStreak}: {message}");
+        if (_sharingFaultStreak > 3)
+        {
+            _router.Stop();
+            _sharing = false;
+            _localMonitor.Start();
+            _audioStatus = message;
+            BuildNavigation();
+            if (_currentPanel == "audio") BuildAudioPanel();
+            ShowToast($"Sharing stopped: {message}");
+            return;
+        }
+        ShowToast("Sharing interrupted — reconnecting…");
+        // Streak is NOT reset on a successful restart: a device that
+        // faults again immediately must still exhaust the budget. It
+        // resets after 30 s of stable sharing (poll) or manual start.
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(800);
+            await Dispatcher.InvokeAsync(() => _ = RestartSharingAsync("device fault"));
+        });
+    }
+
+    /// <summary>Browser opened/restored after sharing started, or its
+    /// process changed: restart the router so process-loopback capture
+    /// targets the live browser instead of a dead/absent pid.</summary>
+    private void CheckSharingBrowserProcess()
+    {
+        if (!_sharing || _closingForReal) return;
+        if (_sharingFaultStreak > 0 &&
+            DateTime.UtcNow - _lastSharingFaultAt > TimeSpan.FromSeconds(30))
+            _sharingFaultStreak = 0; // stable again
+        var pid = CurrentBrowserProcessId();
+        if (pid == 0) return;
+        if (pid != _router.BrowserProcessId)
+        {
+            _lastBrowserCaptureRetryAt = DateTime.UtcNow;
+            _ = RestartSharingAsync("browser process appeared/changed");
+        }
+        else if (!_router.BrowserCaptureActive &&
+                 DateTime.UtcNow - _lastBrowserCaptureRetryAt > TimeSpan.FromSeconds(10))
+        {
+            // Same pid, capture still failing: retry at most every 10 s,
+            // never a per-poll restart loop.
+            _lastBrowserCaptureRetryAt = DateTime.UtcNow;
+            _ = RestartSharingAsync("browser capture retry");
+        }
+    }
+
+    /// <summary>Hotplug or Windows default-device change. Sharing
+    /// restarts only when a device it depends on vanished or the
+    /// default-following monitor target moved; otherwise the local
+    /// monitor/browser route is refreshed in place.</summary>
+    private void OnAudioDevicesChanged()
+    {
+        InvalidateSfxPanelCache();
+        _endpointsLoaded = false;
+        if (_sharing)
+        {
+            var missing = _router.ActiveDeviceIds
+                .Any(id => !AudioEndpointDiscovery.IsEndpointActive(id));
+            var monitorMoved = _prefs.MonitorEnabled && _prefs.ListenOutputDeviceId is null &&
+                AudioEndpointDiscovery.ResolveListenRenderEndpoint(
+                    null, _prefs.SelectedAudioOutputId) is { } listen &&
+                !_router.ActiveDeviceIds.Contains(listen.Id);
+            if (missing || monitorMoved)
+            {
+                ShowToast("Audio device changed — reconnecting sharing…");
+                _ = RestartSharingAsync(missing ? "device removed" : "default output changed");
+            }
+            else CheckSharingBrowserProcess();
+        }
+        else
+        {
+            _localMonitor.RefreshCurrentDeviceName();
+            if (_prefs.ListenOutputDeviceId is not null &&
+                !AudioEndpointDiscovery.IsEndpointActive(_prefs.ListenOutputDeviceId))
+            {
+                // Chosen speaker/headphone unplugged: fall back audibly
+                // to the Windows default, keep the saved choice for when
+                // it returns, and say so.
+                ShowToast("Hearing device disconnected — using Windows default until it returns.");
+                _ = _localMonitor.RestartAsync();
+            }
+            _ = ApplyBrowserOutputAsync(BrowserOutputName(), toast: false);
+        }
+        if (_currentPanel == "sfx") BuildSfxPanel();
+        if (_currentPanel == "audio") BuildAudioPanel();
+    }
     private void RegisterHotkeys()
     {
         _hotkeys.Clear();

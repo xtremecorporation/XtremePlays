@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.0.6
+
+- Fixed the uninstaller: a fresh Full Setup install now registers the
+  classic uninstaller correctly, so uninstalling from Windows Settings /
+  Control Panel shows the options dialog, removes the app, shortcuts and
+  registry entries completely, and opens the thank-you page. Your
+  settings, login, bookmarks and downloads are kept by default — removal
+  stays an explicit tick choice.
+- The account button beside Bookmarks now opens Google sign-in directly
+  inside the app, so YouTube, YouTube Music and Spotify sign-in is easier.
+  Dialogs and toasts are no longer hidden behind web pages.
+- Hearing output is now one clear choice with a Save & Apply button:
+  select a speaker or headphone, save, and music, sound effects and
+  downloads move there immediately — no need to start sharing first.
+  System default follows Windows output changes automatically.
+- Sound effects in calls are clearer and reliable: SFX keep their own
+  level (music mute no longer silences them in Discord), long effects
+  play in full, and sharing reconnects by itself when microphones or
+  outputs are switched or unplugged.
+- Soundboard categories now come from your actual packs, and settings
+  backups can no longer be overwritten by a corrupt file.
+
 ## 3.0.5
 
 - New classic professional Windows installer: welcome, license

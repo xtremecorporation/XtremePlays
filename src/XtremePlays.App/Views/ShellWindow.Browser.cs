@@ -114,6 +114,10 @@ public partial class ShellWindow
             }
             try { webView.Focus(); } catch { /* focus is best-effort */ }
             UpdateNowPlaying();
+            // Sharing started before any browser existed (or the browser
+            // process restarted): pick up browser capture now instead of
+            // silently sharing voice/SFX only until a manual restart.
+            CheckSharingBrowserProcess();
         }
         catch (Exception ex)
         {
@@ -332,6 +336,8 @@ public partial class ShellWindow
         {
             records = PluginPackageInstaller.GetInstalled().Values
                 .Where(r => r.Type == "browser-extension")
+                .ToList();
+            records = records
                 .OrderBy(r => r.Id, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
@@ -459,6 +465,13 @@ public partial class ShellWindow
 
     private void HookWebViewEvents(string serviceId, CoreWebView2 core)
     {
+        // AudioContext tracking for hearing-output routing; must run
+        // before page scripts create contexts.
+        _ = core.AddScriptToExecuteOnDocumentCreatedAsync(BrowserOutputHookScript)
+            .ContinueWith(t =>
+            {
+                if (t.IsFaulted) CrashLog.Write("BrowserOutputHook", t.Exception!.GetBaseException());
+            }, TaskScheduler.Default);
         core.DocumentTitleChanged += (_, _) =>
         {
             if (serviceId == _activeServiceId) Dispatcher.BeginInvoke(UpdateNowPlaying);
@@ -682,10 +695,21 @@ public partial class ShellWindow
 
     private void Account_Click(object sender, RoutedEventArgs e)
     {
-        ConfirmDialog("Google account",
-            "This opens Google sign-in inside the app's own browser profile, so YouTube and " +
-            "YouTube Music stay signed in here. Your sign-in is stored only in this app's data folder.",
-            "Open sign-in", () => _ = OpenServiceAsync(_activeServiceId, "https://accounts.google.com/"));
+        // Navigate DIRECTLY — no confirmation dialog. The old dialog was
+        // a WPF overlay, and the WebView2 HWND always paints above WPF
+        // content in the same window (airspace), so the dialog card and
+        // its buttons were hidden behind the page: clicking Account
+        // appeared to do nothing.
+        // accounts.google.com is the login-appropriate entry point: it
+        // shows sign-in when signed out and the account home/chooser
+        // when already signed in (myaccount.google.com would bounce a
+        // signed-out user through sign-in and land on account settings
+        // instead). All service WebViews share one persistent profile
+        // (AppPaths.BrowserUserDataDirectory), so signing in here also
+        // signs in YouTube / YouTube Music, and Spotify's
+        // "Continue with Google". Back returns to the previous page.
+        CrashLog.Step($"Account click -> Google sign-in in {_activeServiceId} view");
+        _ = OpenServiceAsync(_activeServiceId, "https://accounts.google.com/");
     }
 
     private void UpdateAdBlockChip() =>
@@ -715,11 +739,52 @@ public partial class ShellWindow
     // ------------------------------------------------ browser music output
     // WebView2 has no managed per-device audio API, so browser music is
     // routed with the standard web platform API: enumerateDevices +
-    // HTMLMediaElement.setSinkId, matched by device label, re-applied on
-    // an interval so SPA-created media elements pick it up too.
+    // setSinkId, matched by device label. Known limits, handled below:
+    //  * Labels are blank until the origin has media permission, and
+    //    setSinkId to a non-default device needs authorization. We never
+    //    auto-grant microphone permission to a music site; instead a
+    //    deviceId that matched once is cached per origin (localStorage)
+    //    and reused while it still enumerates, and blank labels are
+    //    reported honestly instead of silently playing elsewhere.
+    //  * Routing is per media element; SPA-created elements and
+    //    AudioContexts (some players) are covered by a document-created
+    //    hook + a light interval that only calls setSinkId when the
+    //    sink actually differs (re-setting every 2 s caused glitches).
+    //  * Duplicate labels are ambiguous: never guess between two
+    //    identically named devices.
     private string? BrowserOutputName() =>
         _prefs.BrowserOutputDeviceId is null ? null
-        : _endpoints.FirstOrDefault(o => o.Id == _prefs.BrowserOutputDeviceId)?.Name;
+        : _prefs.BrowserOutputDeviceName
+          ?? _prefs.ListenOutputDeviceName
+          ?? AudioEndpointDiscovery.GetEndpointName(_prefs.BrowserOutputDeviceId)
+          ?? _endpoints.FirstOrDefault(o => o.Id == _prefs.BrowserOutputDeviceId)?.Name;
+
+    /// <summary>Installed once per WebView: tracks AudioContexts so the
+    /// output script can route them too, and remembers the target across
+    /// navigations of the same origin.</summary>
+    private const string BrowserOutputHookScript = """
+        (() => {
+          if (window.__xtOutputHooked) return;
+          window.__xtOutputHooked = true;
+          window.__xtAudioContexts = [];
+          try {
+            const saved = localStorage.getItem('xt-output-target');
+            if (saved) window.__xtOutputTarget = saved;
+          } catch (e) { }
+          const Native = window.AudioContext || window.webkitAudioContext;
+          if (Native) {
+            const Wrapped = function (...args) {
+              const ctx = new Native(...args);
+              window.__xtAudioContexts.push(ctx);
+              if (window.__xtApplyOutput) window.__xtApplyOutput();
+              return ctx;
+            };
+            Wrapped.prototype = Native.prototype;
+            window.AudioContext = Wrapped;
+            if (window.webkitAudioContext) window.webkitAudioContext = Wrapped;
+          }
+        })();
+        """;
 
     private static string BrowserOutputScript(string? deviceName)
     {
@@ -727,31 +792,75 @@ public partial class ShellWindow
         return $$"""
             (async () => {
               const target = {{target}};
-              const norm = s => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+              window.__xtOutputTarget = target;
+              try {
+                if (target) localStorage.setItem('xt-output-target', target);
+                else localStorage.removeItem('xt-output-target');
+              } catch (e) { }
+              const norm = s => (s || '').toLowerCase()
+                .replace(/^(default|communications)\s*-\s*/, '')
+                .replace(/[^\p{L}\p{N}]+/gu, '');
+              async function resolveSink() {
+                if (!target) return { sink: '' };
+                if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices)
+                  return { error: 'no-api' };
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const outs = devices.filter(d => d.kind === 'audiooutput');
+                const nt = norm(target);
+                const labelled = outs.filter(d => norm(d.label));
+                const exact = labelled.filter(d => norm(d.label) === nt);
+                if (exact.length === 1) return { sink: exact[0].deviceId, cache: true };
+                if (exact.length > 1) return { error: 'ambiguous:' + target };
+                const partial = labelled.filter(d => {
+                  const nl = norm(d.label);
+                  return nl.length >= 4 && nt.length >= 4 && (nl.includes(nt) || nt.includes(nl));
+                });
+                if (partial.length === 1) return { sink: partial[0].deviceId, cache: true };
+                if (partial.length > 1) return { error: 'ambiguous:' + target };
+                // Labels blank (no media permission on this origin) or
+                // name drifted: reuse the id that matched before, if it
+                // still enumerates on this origin.
+                try {
+                  const cached = localStorage.getItem('xt-sink:' + nt);
+                  if (cached && outs.some(d => d.deviceId === cached))
+                    return { sink: cached };
+                } catch (e) { }
+                if (labelled.length === 0) return { error: 'no-labels' };
+                return { error: 'not-found:' + labelled.map(d => d.label).join('|') };
+              }
               async function apply() {
                 try {
-                  let sink = '';
-                  if (target) {
-                    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices)
-                      return 'no-api';
-                    const devices = await navigator.mediaDevices.enumerateDevices();
-                    const outs = devices.filter(d => d.kind === 'audiooutput');
-                    const nt = norm(target);
-                    const hit = outs.find(d => norm(d.label) === nt)
-                      || outs.find(d => norm(d.label) && (norm(d.label).includes(nt) || nt.includes(norm(d.label))));
-                    if (!hit) return 'not-found:' + outs.map(d => d.label || '(unnamed)').join('|');
-                    sink = hit.deviceId;
+                  const resolved = await resolveSink();
+                  if (resolved.error) return resolved.error;
+                  const sink = resolved.sink;
+                  if (resolved.cache && sink) {
+                    try { localStorage.setItem('xt-sink:' + norm(target), sink); } catch (e) { }
                   }
-                  let applied = 0;
+                  let applied = 0, already = 0, failed = 0;
                   for (const m of document.querySelectorAll('video,audio')) {
-                    if (m.setSinkId) { try { await m.setSinkId(sink); applied++; } catch (e) { } }
+                    if (!m.setSinkId) continue;
+                    if ((m.sinkId || '') === sink) { already++; continue; }
+                    try { await m.setSinkId(sink); applied++; }
+                    catch (e) { failed++; }
                   }
-                  return 'ok:' + applied;
+                  for (const ctx of (window.__xtAudioContexts || [])) {
+                    if (!ctx.setSinkId) continue;
+                    const current = typeof ctx.sinkId === 'string' ? ctx.sinkId : '';
+                    if (current === sink) { already++; continue; }
+                    try { await ctx.setSinkId(sink); applied++; }
+                    catch (e) { failed++; }
+                  }
+                  if (applied + already === 0 && failed > 0) return 'error:setSinkId-rejected';
+                  return 'ok:' + applied + '+' + already;
                 } catch (e) { return 'error:' + e.message; }
               }
-              window.__xtOutputTarget = target;
+              window.__xtApplyOutput = apply;
               if (window.__xtOutputTimer) clearInterval(window.__xtOutputTimer);
-              window.__xtOutputTimer = setInterval(() => { apply(); }, 2000);
+              window.__xtOutputTimer = setInterval(() => { apply(); }, 3000);
+              if (navigator.mediaDevices && !window.__xtDeviceChangeHooked) {
+                window.__xtDeviceChangeHooked = true;
+                navigator.mediaDevices.addEventListener('devicechange', () => { apply(); });
+              }
               return await apply();
             })()
             """;
@@ -773,23 +882,31 @@ public partial class ShellWindow
         }
     }
 
-    private async Task ApplyBrowserOutputAsync(string? deviceName, bool toast)
+    /// <summary>Apply the hearing device to every open service page.
+    /// Returns the per-page results so callers can report honestly.</summary>
+    private async Task<IReadOnlyList<string>> ApplyBrowserOutputAsync(string? deviceName, bool toast)
     {
         var cores = _webViews.Values
             .Select(v => v.CoreWebView2).Where(c => c is not null).Cast<CoreWebView2>().ToList();
         if (cores.Count == 0)
         {
             if (toast) ShowToast(
-                $"Browser Music output: {deviceName ?? "System default"}. Applies when a service opens.");
-            return;
+                $"Hearing output: {deviceName ?? "System default"}. Browser music applies when a service opens.");
+            return [];
         }
         var results = new List<string>();
         foreach (var core in cores) results.Add(await ApplyBrowserOutputToAsync(core));
-        if (!toast) return;
+        if (!toast) return results;
         if (results.Any(r => r.StartsWith("ok", StringComparison.Ordinal)))
-            ShowToast($"Browser Music output: {deviceName ?? "System default"}");
+            ShowToast($"Hearing output: {deviceName ?? "System default"}");
+        else if (results.Any(r => r.StartsWith("no-labels", StringComparison.Ordinal)))
+            ShowToast("Browser music could not be moved: the page does not expose device names. " +
+                      "SFX and Downloads already use the chosen output.");
+        else if (results.Any(r => r.StartsWith("ambiguous", StringComparison.Ordinal)))
+            ShowToast("Browser music could not be moved: two output devices have the same name. " +
+                      "Rename one in Windows sound settings, then Save again.");
         else
-            ShowToast("Could not switch browser music output on the open page yet. " +
-                      "It will apply when the service page reloads or reopens.");
+            ShowToast("Browser music output will apply when the service page reloads or reopens.");
+        return results;
     }
 }

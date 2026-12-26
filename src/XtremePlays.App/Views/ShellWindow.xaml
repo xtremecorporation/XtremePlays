@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:XtremePlays.App.Controls"
-        Title="X-TREME PLAY'S 3.0.5" Width="1440" Height="900"
+        Title="X-TREME PLAY'S 3.0.6" Width="1440" Height="900"
         MinWidth="900" MinHeight="600"
         Background="{DynamicResource BackgroundBrush}"
         FontFamily="{DynamicResource AppFont}"
@@ -29,7 +29,7 @@
               <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
                 <TextBlock Text="X-TREME PLAY'S" FontSize="13" FontWeight="ExtraBold"
                            Foreground="{DynamicResource TextBrush}" />
-                <TextBlock Text="3.0.5" FontSize="9.5" FontWeight="SemiBold" Margin="0,1,0,0"
+                <TextBlock Text="3.0.6" FontSize="9.5" FontWeight="SemiBold" Margin="0,1,0,0"
                            Foreground="{DynamicResource TextMutedBrush}" />
               </StackPanel>
             </StackPanel>
@@ -160,9 +160,10 @@
                              FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}" />
                 </Border>
                 <Button x:Name="BookmarkPageButton" Grid.Column="5" Style="{StaticResource GlassButton}"
-                        Content="Bookmark" Click="BookmarkPage_Click" Margin="8,0,0,0" />
+                        Content="Bookmark" ToolTip="Bookmark this page" Click="BookmarkPage_Click" Margin="8,0,0,0" />
                 <Button x:Name="AccountButton" Grid.Column="6" Style="{StaticResource GlassButton}"
-                        Content="Account" Click="Account_Click" Margin="8,0,0,0" />
+                        Content="Account" Click="Account_Click" Margin="8,0,0,0"
+                        ToolTip="Google account sign-in — stays signed in inside this app (YouTube, Spotify Google login)" />
               </Grid>
             </Border>
             <Border Grid.Row="4" CornerRadius="16" ClipToBounds="True"
@@ -263,11 +264,14 @@
       </Grid>
     </Grid>
 
-    <!-- Toast -->
+    <!-- Toast: top-centre, below the top bar. It used to sit at the
+         bottom over the browser host, where the WebView2 HWND painted
+         over it (airspace) — toasts were invisible while browsing.
+         Hit-test off so it never blocks the controls underneath. -->
     <Border x:Name="ToastBorder" CornerRadius="12" Padding="16,8" Visibility="Collapsed"
-            Background="{DynamicResource MiniGlassBrush}"
+            Background="{DynamicResource MiniGlassBrush}" IsHitTestVisible="False"
             BorderBrush="{DynamicResource GlassStrokeBrush}" BorderThickness="1"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,96">
+            HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,54,0,0">
       <TextBlock x:Name="ToastText" FontSize="12.5" FontWeight="Medium"
                  Foreground="{DynamicResource TextBrush}" />
     </Border>

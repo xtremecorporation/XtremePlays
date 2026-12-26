@@ -17,8 +17,9 @@ namespace XtremePlays.App.Views;
 /// same theme resources/styles as the main window.</summary>
 public partial class SfxPopOutWindow : Window
 {
-    private static readonly string[] Categories =
-        ["All", "Reactions", "Gaming", "Memes", "Nature", "Custom", "Favourites"];
+    // Chips are derived from the actual sounds (SfxService.CategoriesFor),
+    // same as the main board — a hardcoded list never matched real pack
+    // categories (e.g. "Bangla").
 
     private readonly SfxService _sfx;
     private readonly Func<IReadOnlyList<SfxSound>> _getSounds;
@@ -38,6 +39,7 @@ public partial class SfxPopOutWindow : Window
     private readonly Dictionary<string, Button> _chipButtons = [];
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
 
+    private WrapPanel _chipsPanel = null!;
     private Button _pinButton = null!;
     private UniformGrid _pads = null!;
     private TextBlock _emptyLabel = null!;
@@ -90,7 +92,11 @@ public partial class SfxPopOutWindow : Window
 
     /// <summary>Library changed (import/remove/pack install): rebuild
     /// the pads, keeping the current search and category.</summary>
-    public void RefreshSounds() => RebuildPads();
+    public void RefreshSounds()
+    {
+        RebuildChips(); // categories may have appeared/vanished with the library
+        RebuildPads();
+    }
 
     /// <summary>Volume changed elsewhere (main board / player bar):
     /// move this slider without echoing back into the callback.</summary>
@@ -188,28 +194,11 @@ public partial class SfxPopOutWindow : Window
         Grid.SetRow(searchGrid, 1);
         RootGrid.Children.Add(searchGrid);
 
-        // Category chips
-        var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
-        foreach (var category in Categories)
-        {
-            var name = category;
-            var chip = new Button
-            {
-                Content = name, Height = 28, Padding = new Thickness(11, 0, 11, 0),
-                FontSize = 11.5, Margin = new Thickness(0, 0, 6, 6)
-            };
-            chip.Click += (_, _) =>
-            {
-                _category = name;
-                UpdateChipStyles();
-                RebuildPads();
-            };
-            _chipButtons[name] = chip;
-            chips.Children.Add(chip);
-        }
-        UpdateChipStyles();
-        Grid.SetRow(chips, 2);
-        RootGrid.Children.Add(chips);
+        // Category chips (rebuilt when the library changes)
+        _chipsPanel = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+        RebuildChips();
+        Grid.SetRow(_chipsPanel, 2);
+        RootGrid.Children.Add(_chipsPanel);
 
         // Pads (scrollable) + empty state
         var padsHost = new Grid();
@@ -286,6 +275,32 @@ public partial class SfxPopOutWindow : Window
         _pinButton.ToolTip = Topmost ? "Always on top: on" : "Always on top: off";
     }
 
+    private void RebuildChips()
+    {
+        var categories = SfxService.CategoriesFor(_getSounds());
+        if (!categories.Contains(_category)) _category = "All";
+        _chipButtons.Clear();
+        _chipsPanel.Children.Clear();
+        foreach (var category in categories)
+        {
+            var name = category;
+            var chip = new Button
+            {
+                Content = name, Height = 28, Padding = new Thickness(11, 0, 11, 0),
+                FontSize = 11.5, Margin = new Thickness(0, 0, 6, 6)
+            };
+            chip.Click += (_, _) =>
+            {
+                _category = name;
+                UpdateChipStyles();
+                RebuildPads();
+            };
+            _chipButtons[name] = chip;
+            _chipsPanel.Children.Add(chip);
+        }
+        UpdateChipStyles();
+    }
+
     private void UpdateChipStyles()
     {
         foreach (var (name, chip) in _chipButtons)
@@ -303,8 +318,7 @@ public partial class SfxPopOutWindow : Window
     private void RebuildPads()
     {
         _visible = _getSounds()
-            .Where(s => _category == "All" || s.Category == _category ||
-                        (_category == "Favourites" && _isFavourite(s.Id)))
+            .Where(s => SfxService.MatchesCategory(s, _category, _isFavourite))
             .Where(s => _search.Length == 0 ||
                         s.Name.Contains(_search, StringComparison.OrdinalIgnoreCase) ||
                         s.PackName.Contains(_search, StringComparison.OrdinalIgnoreCase))
