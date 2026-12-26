@@ -301,7 +301,7 @@ begin
   end;
 end;
 
-{ True only when Inno's uninstaller files are on disk in {app} AND
+{ True only when Inno's uninstaller files are on disk in (app) AND
   Inno's Control Panel entry exists. Velopack's entry must never be
   removed before this holds, or no working uninstaller remains. }
 function InnoUninstallerReady: Boolean;
@@ -350,7 +350,7 @@ begin
 end;
 
 { Runs at ssInstall, before Inno writes files/shortcuts/registry/
-  unins000.* into {app}: Velopack Setup replaces the whole target
+  unins000.* into (app): Velopack Setup replaces the whole target
   folder, so anything Inno wrote there first would be deleted
   (the 3.0.6 bug -- see header). }
 procedure InstallAppPayload;
@@ -389,7 +389,7 @@ begin
 end;
 
 { Runs at ssPostInstall, after Inno has written its files, icons,
-  registry entry and unins000.exe/.dat into {app}. Fails the whole
+  registry entry and unins000.exe/.dat into (app). Fails the whole
   setup (leaving Velopack's entry as the working uninstaller) if
   Inno's uninstaller is not verifiably registered; only then is
   Velopack's duplicate entry removed. The app re-checks this on
@@ -501,7 +501,7 @@ var
 begin
   if CurStep = ssInstall then
   begin
-    { Before Inno writes anything into {app} (see header): validate
+    { Before Inno writes anything into (app) (see header): validate
       the target (silent installs skip the directory page), then
       let Velopack replace the folder. Inno's files, icons,
       registry entry and unins000.* are written afterwards and
@@ -658,7 +658,7 @@ begin
     { Shortcuts and Velopack's registry entry go now; Inno then
       removes its logged files/icons/entry plus the Velopack layout
       listed in [UninstallDelete]. "Update.exe uninstall" is
-      deliberately NOT run: Velopack deletes the whole {app} folder
+      deliberately NOT run: Velopack deletes the whole (app) folder
       (including this uninstaller) and its goodbye hook would open
       the thank-you page even for silent uninstalls. The hook only
       opens that page, which is opened once below instead. }
