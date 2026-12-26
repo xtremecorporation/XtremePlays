@@ -57,7 +57,7 @@
 #define AppUrl "https://xtcorp.pro.bd/products/x-treme-plays"
 #define UninstallUrl "https://xtcorp.pro.bd/products/x-treme-plays/uninstall"
 #define AppExeName "X-TREME PLAY'S.exe"
-#define VbAudioThumbprint "A77952D93229D0EC36E2543081EEA7D125732B9C"
+#define VbAudioThumbprint "A77952D93229D0EC36E2543081EEA7D125732B9C3229D0EC36E2543081EEA7D125732B9C"
 
 [Setup]
 ; NOTE: AppId must never change, or upgrades/uninstall registration break.
@@ -368,7 +368,7 @@ begin
     RaiseException('The app installer exited with code ' +
       IntToStr(ResultCode) + '. Close X-TREME PLAY''S if it is ' +
       'running, then run setup again.');
-  Launcher := ExpandConstant('{app}\{#AppExeName}');
+  Launcher := ExpandConstant('{app}') + '\X-TREME PLAY''S.exe';
   if (not FileExists(Launcher)) or
      (not FileExists(ExpandConstant('{app}\Update.exe'))) or
      (not DirExists(ExpandConstant('{app}\current'))) then
@@ -383,9 +383,9 @@ begin
     Inno's [Icons] entries, created after ssInstall, re-create the
     ticked ones pointing at the same launcher. }
   if not WizardIsTaskSelected('desktopicon') then
-    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\X-TREME PLAY''S.lnk'));
   if not WizardIsTaskSelected('startmenuicon') then
-    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\X-TREME PLAY''S.lnk'));
 end;
 
 { Runs at ssPostInstall, after Inno has written its files, icons,
@@ -445,7 +445,7 @@ begin
   if RunPowerShell(
        '$s = Get-AuthenticodeSignature ''' + DriverSetup + '''; ' +
        'if ($s.Status -ne ''Valid'' -or ' +
-       '$s.SignerCertificate.Thumbprint -ne ''{#VbAudioThumbprint}'') ' +
+       '$s.SignerCertificate.Thumbprint -ne ''A77952D93229D0EC36E2543081EEA7D125732B9C'') ' +
        '{ exit 3 }') <> 0 then
   begin
     SuppressibleMsgBox('Windows could not verify the VB-Audio signature ' +
@@ -474,7 +474,7 @@ procedure RemoveLegacyMachineInstallIfPresent;
 var
   LegacyDir: String;
 begin
-  LegacyDir := ExpandConstant('{commonpf}\{#AppName}');
+  LegacyDir := ExpandConstant('{commonpf}\X-TREME PLAY''S');
   if (not DirExists(LegacyDir)) and
      (not RegKeyExists(HKLM, LegacyUninstallKey)) then
     Exit;
@@ -662,8 +662,8 @@ begin
       (including this uninstaller) and its goodbye hook would open
       the thank-you page even for silent uninstalls. The hook only
       opens that page, which is opened once below instead. }
-    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
-    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\X-TREME PLAY''S.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\X-TREME PLAY''S.lnk'));
     RegDeleteKeyIncludingSubkeys(HKCU, VelopackUninstallKey);
   end
   else if CurUninstallStep = usPostUninstall then
@@ -675,7 +675,7 @@ begin
     DelTree(ExpandConstant('{app}\current'), True, True, True);
     DelTree(ExpandConstant('{app}\packages'), True, True, True);
     DeleteFile(ExpandConstant('{app}\Update.exe'));
-    DeleteFile(ExpandConstant('{app}\{#AppExeName}'));
+    DeleteFile(ExpandConstant('{app}') + '\X-TREME PLAY''S.exe');
     DeleteFile(ExpandConstant('{app}\sq.version'));
     RemoveDir(ExpandConstant('{app}'));
     DataDir := ExpandConstant('{localappdata}\XtremeCorporation\XtremePlays');
@@ -711,7 +711,7 @@ begin
       open a browser. (Velopack-only uninstalls, without this
       wizard, open the same page from the app's goodbye hook.) }
     if not UninstallSilent then
-      ShellExec('open', '{#UninstallUrl}', '', '', SW_SHOW, ewNoWait,
+      ShellExec('open', 'https://xtcorp.pro.bd/products/x-treme-plays/uninstall', '', '', SW_SHOW, ewNoWait,
         ErrorCode);
   end;
 end;
