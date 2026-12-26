@@ -283,10 +283,6 @@ begin
           (Lower = Lowercase(ExpandConstant('{localappdata}'))) or
           (Lower = Lowercase(ExpandConstant('{userappdata}'))) or
           (Lower = Lowercase(ExpandConstant('{%USERPROFILE}'))) then
-    { Velopack updates run as the signed-in user, so the folder must
-      be writable without administrator rights -- and it must be a
-      dedicated app folder, never a shared profile/system folder
-      Velopack would replace wholesale. }
     Result := 'Please choose a dedicated folder inside your user ' +
       'account (the default is recommended). X-TREME PLAY''S ' +
       'updates itself automatically, which needs a folder Windows ' +
