@@ -276,23 +276,29 @@ begin
   Clean := RemoveBackslashUnlessRoot(Trim(Dir));
   Lower := Lowercase(Clean);
   if (Clean = '') or (Length(Clean) <= 3) then
+  begin
     Result := 'Please choose a folder for X-TREME PLAY''S ' +
-      '(the default is recommended), not a drive root.'
+      '(the default is recommended), not a drive root.';
+  end
   else if (Pos(Lowercase(ExpandConstant('{commonpf}')), Lower) = 1) or
           (Pos(Lowercase(ExpandConstant('{win}')), Lower) = 1) or
           (Lower = Lowercase(ExpandConstant('{localappdata}'))) or
           (Lower = Lowercase(ExpandConstant('{userappdata}'))) or
           (Lower = Lowercase(ExpandConstant('{%USERPROFILE}'))) then
+  begin
     Result := 'Please choose a dedicated folder inside your user ' +
       'account (the default is recommended). X-TREME PLAY''S ' +
       'updates itself automatically, which needs a folder Windows ' +
-      'lets your account write to without administrator permission.'
+      'lets your account write to without administrator permission.';
+  end
   else if DirExists(Clean) and DirHasEntries(Clean) and
           (not IsReplaceableInstallDir(Clean)) then
+  begin
     Result := 'The folder "' + Clean + '" already contains other ' +
       'files. Please choose a new or empty folder for ' +
       'X-TREME PLAY''S (the default is recommended), so setup ' +
       'cannot disturb anything else in that folder.';
+  end;
 end;
 
 { True only when Inno's uninstaller files are on disk in {app} AND
