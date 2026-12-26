@@ -21,8 +21,8 @@ public partial class ShellWindow
     // (and from Start sharing), never at launch. "Later" silences the
     // card for this session; the permanent install button stays in
     // Settings and in the Output card below.
-    // Unified hearing output: selection is pending until Save & Apply,
-    // which applies everywhere immediately (no Start Sharing needed).
+    // Unified hearing output: selecting a device applies everywhere
+    // immediately (no Start Sharing, no extra save step needed).
     private string? _pendingHearingId;
     private bool _hearingDirty;
     // Sharing start/restart serialization + fault auto-recovery budget.
@@ -143,16 +143,19 @@ public partial class ShellWindow
         var hearing = new StackPanel();
         hearing.Children.Add(SectionTitle("Hearing"));
         var realOutputs = outputs.Where(o => !o.IsVirtualCable).ToList();
-        hearing.Children.Add(CaptionLabel("Hearing output — you hear browser music, SFX and Downloads here"));
+        hearing.Children.Add(CaptionLabel("Hearing output — browser music, SFX and Downloads play here. Selecting applies immediately."));
         var hearingItems = new List<(string, string)> { ("", "System default (Windows)") };
         hearingItems.AddRange(realOutputs.Select(o => (o.Id, o.Name)));
         hearing.Children.Add(ThemedDropdown(hearingItems,
             _pendingHearingId ?? "", "System default (Windows)", true,
             id =>
             {
+                // Selection applies immediately: browser music, SFX,
+                // Downloads and monitor all move together, no extra
+                // step. The button below only reflects saved state.
                 _pendingHearingId = id;
                 _hearingDirty = id != (_prefs.ListenOutputDeviceId ?? "");
-                BuildAudioPanel();
+                _ = SaveHearingAsync();
             }));
         var saveHearing = CompactBtn(
             _hearingDirty ? "Save & Apply hearing output" : "Hearing output saved",

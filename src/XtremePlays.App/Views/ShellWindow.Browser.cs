@@ -493,7 +493,7 @@ public partial class ShellWindow
             if (e.IsSuccess)
             {
                 _navigationRetried.Remove(serviceId);
-                _ = ApplyBrowserOutputToAsync(core);
+                _ = ApplyBrowserOutputAsync(BrowserOutputName(), toast: false);
                 return;
             }
             // Retry a failed first navigation exactly once (transient
@@ -895,6 +895,14 @@ public partial class ShellWindow
             return [];
         }
         var results = new List<string>();
+        // Primary route: Windows per-app policy moves the whole
+        // WebView2 process tree, even when the page hides device
+        // labels from setSinkId. The script below stays as fallback.
+        foreach (var pid in cores.Select(c => c.BrowserProcessId).Distinct())
+        {
+            if (PerAppAudioRouting.RouteProcessTree(pid, _prefs.BrowserOutputDeviceId))
+                results.Add("ok:per-app");
+        }
         foreach (var core in cores) results.Add(await ApplyBrowserOutputToAsync(core));
         if (!toast) return results;
         if (results.Any(r => r.StartsWith("ok", StringComparison.Ordinal)))

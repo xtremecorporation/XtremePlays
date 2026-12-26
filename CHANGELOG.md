@@ -7,6 +7,9 @@
   uninstall removes the app files completely even if the app was
   still running. Your settings, login, bookmarks and downloads are
   kept by default — removal stays an explicit tick choice.
+- Hearing output now moves browser music too, together with SFX and
+  Downloads, to the one device you select — and selecting applies
+  immediately, with no extra step.
 
 ## 3.0.6
 
