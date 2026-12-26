@@ -394,10 +394,8 @@ begin
     Exit;
   { Classic uninstall options dialog. Everything starts unticked:
     user data and the shared driver stay unless explicitly chosen. }
-  Form := CreateCustomForm;
+  Form := CreateCustomForm(ScaleX(430), ScaleY(238), False, False);
   try
-    Form.ClientWidth := ScaleX(430);
-    Form.ClientHeight := ScaleY(238);
     Form.Caption := 'Uninstall X-TREME PLAY''S';
     Form.BorderStyle := bsDialog;
     Form.BorderIcons := [biSystemMenu];
