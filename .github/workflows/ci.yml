@@ -83,6 +83,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Chocolatey could not install Inno Setup.' }
           }
           if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler (ISCC.exe) not found.' }
+          ./packaging/generate-wizard-images.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Wizard image generation failed.' }
           [xml]$appProject = Get-Content src/XtremePlays.App/XtremePlays.App.csproj
           $version = [string]$appProject.Project.PropertyGroup.Version
           & $iscc "/DAppVersion=$version" "/DVelopackSetupPath=$PWD\artifacts\velopack\XtremePlays-win-Setup.exe" "/DDriverPackagePath=$PWD\packaging\third-party\VBCABLE_Driver_Pack45.zip" "/DOutputDir=$PWD\artifacts" packaging\inno\XtremePlays.iss

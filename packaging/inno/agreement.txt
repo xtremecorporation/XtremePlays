@@ -16,31 +16,19 @@ app does not collect your service passwords, and each service's own
 terms still apply to your use of that service.
 
 2. LICENSE
-X-TREME PLAY'S itself is open-source software released under the MIT
-License:
+X-TREME PLAY'S is licensed under the PolyForm Noncommercial License
+1.0.0: https://polyformproject.org/licenses/noncommercial/1.0.0
 
-MIT License
+Required Notice: Copyright X-TREME CORPORATION
 
-Copyright (c) 2026 X-TREME CORPORATION
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be included
-in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+In short: you may use, copy, change and share the app for any
+noncommercial purpose (personal use, study, hobby projects, and use
+by charitable, educational, public research, public safety or health,
+environmental protection and government organizations). You may not
+sublicense or transfer your license. Commercial use requires written
+permission from X-TREME CORPORATION. The full license text ships with
+the app and is available at the address above; if anything here
+differs from it, the full text controls.
 
 3. UPDATES
 The installed app checks for and downloads updates automatically so you
@@ -83,7 +71,7 @@ app and the apps you share to; audio is not recorded or sent to
 X-TREME CORPORATION.
 
 8. NO WARRANTY
-As stated in the MIT License above, the software is provided "as is",
+As stated in the license above, the software is provided "as is",
 without warranty of any kind. To the extent permitted by law,
 X-TREME CORPORATION is not liable for damages arising from its use.
 

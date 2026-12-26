@@ -233,7 +233,7 @@ begin
     RaiseException('The app installer exited with code ' +
       IntToStr(ResultCode) + '. Close X-TREME PLAY''S if it is ' +
       'running, then run setup again.');
-  Launcher := ExpandConstant('{app}\{#AppExeName}');
+  Launcher := ExpandConstant('{app}\X-TREME PLAY''S.exe');
   if not FileExists(Launcher) then
     RaiseException('Setup finished but the app launcher was not found ' +
       'at ' + Launcher + '. Run setup again.');
@@ -243,9 +243,9 @@ begin
   RegDeleteKeyIncludingSubkeys(HKCU, VelopackUninstallKey);
   { Velopack always creates both shortcuts; honour the tick choices. }
   if not WizardIsTaskSelected('desktopicon') then
-    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\X-TREME PLAY''S.lnk'));
   if not WizardIsTaskSelected('startmenuicon') then
-    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\X-TREME PLAY''S.lnk'));
 end;
 
 procedure InstallDriverIfSelected;
@@ -315,7 +315,7 @@ procedure RemoveLegacyMachineInstallIfPresent;
 var
   LegacyDir: String;
 begin
-  LegacyDir := ExpandConstant('{commonpf}\{#AppName}');
+  LegacyDir := ExpandConstant('{commonpf}\X-TREME PLAY''S');
   if (not DirExists(LegacyDir)) and
      (not RegKeyExists(HKLM, LegacyUninstallKey)) then
     Exit;
@@ -490,8 +490,8 @@ begin
       Exec(ExpandConstant('{app}\Update.exe'), 'uninstall --silent',
         ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated,
         ResultCode);
-    DeleteFile(ExpandConstant('{userdesktop}\{#AppName}.lnk'));
-    DeleteFile(ExpandConstant('{userprograms}\{#AppName}.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\X-TREME PLAY''S.lnk'));
+    DeleteFile(ExpandConstant('{userprograms}\X-TREME PLAY''S.lnk'));
     RegDeleteKeyIncludingSubkeys(HKCU, VelopackUninstallKey);
   end
   else if CurUninstallStep = usPostUninstall then

@@ -56,6 +56,7 @@ if (-not $iscc) {
 if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found after install attempt.' }
 Write-Host "Using Inno Setup compiler: $iscc"
 
+& (Join-Path $PSScriptRoot 'generate-wizard-images.ps1')
 New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
 $outputExe = Join-Path $artifactDir "XtremePlays-$version-Full-Setup.exe"
 if (Test-Path -LiteralPath $outputExe) { Remove-Item -LiteralPath $outputExe -Force }

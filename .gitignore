@@ -19,3 +19,7 @@ backup-v2/
 
 backup*/
 xt-plays-*.zip
+
+# Inno wizard images are generated at build time
+packaging/inno/wizard-*.bmp
+packaging/inno/wizard-small-*.bmp
