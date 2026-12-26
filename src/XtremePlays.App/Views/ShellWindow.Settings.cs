@@ -244,7 +244,7 @@ public partial class ShellWindow
         var panel = new StackPanel();
         panel.Children.Add(Text("Updates", "CardTitle"));
         panel.Children.Add(Text(
-            $"Current version 3.0.6. {_updateStatus}" +
+            $"Current version 3.0.7. {_updateStatus}" +
             (AppPaths.IsPortable ? " Portable mode never self-updates — download Full Setup for a new version." : string.Empty)));
         var actions = Row(Btn("Check for updates", () => _ = CheckForUpdatesAsync(quiet: false), "PrimaryButton"));
         if (_pendingUpdate is not null)
@@ -370,7 +370,7 @@ public partial class ShellWindow
         };
         heroText.Children.Add(Crisp("X-TREME PLAY'S", 22, FontWeights.ExtraBold,
             Brushes.White, new Thickness(0)));
-        heroText.Children.Add(Crisp("Your Music. Your Space. Your Play.  ·  Version 3.0.6",
+        heroText.Children.Add(Crisp("Your Music. Your Space. Your Play.  ·  Version 3.0.7",
             13, FontWeights.SemiBold, Brushes.White, new Thickness(0, 3, 0, 0)));
         heroRow.Children.Add(heroText);
         hero.Child = heroRow;

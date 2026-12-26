@@ -34,13 +34,13 @@
 ;   and is preserved unless the user ticks its removal.
 ;
 ; Build: packaging/build-inno-installer.ps1 passes the defines below.
-;   /DAppVersion=3.0.6
+;   /DAppVersion=3.0.7
 ;   /DVelopackSetupPath=<path to XtremePlays-win-Setup.exe>
 ;   /DDriverPackagePath=<path to VBCABLE_Driver_Pack45.zip>
 ;   /DOutputDir=<folder for the finished Full Setup exe>
 
 #ifndef AppVersion
-  #define AppVersion "3.0.6"
+  #define AppVersion "3.0.7"
 #endif
 #ifndef VelopackSetupPath
   #error VelopackSetupPath define is required (see build-inno-installer.ps1)
@@ -250,6 +250,26 @@ begin
   end;
 end;
 
+
+{ Closes this app's own processes running from Dir (install folder),
+  so its files are not locked during install/uninstall. Only
+  processes whose executable path is inside Dir are stopped; user
+  data lives elsewhere and is never touched. }
+procedure CloseAppProcesses(const Dir: String);
+var
+  Root: String;
+begin
+  Root := AddBackslash(Dir);
+  StringChangeEx(Root, '''', '''''', True);
+  RunPowerShell(
+    '$root = ''' + Root + '''; ' +
+    'Get-Process -Name ''XtremePlays'' -ErrorAction SilentlyContinue | ' +
+    'Where-Object { $_.Path -and $_.Path.StartsWith($root, ' +
+    '[System.StringComparison]::OrdinalIgnoreCase) } | ' +
+    'Stop-Process -Force -ErrorAction SilentlyContinue; ' +
+    'Start-Sleep -Milliseconds 500');
+end;
+
 { A folder Velopack may replace wholesale: a previous install of
   this app (Velopack layout, Inno uninstaller, or just the license
   copies an earlier uninstall left behind). Anything else non-empty
@@ -260,7 +280,12 @@ begin
   Result :=
     (FileExists(AddBackslash(Dir) + 'Update.exe') and
      DirExists(AddBackslash(Dir) + 'current')) or
+    FileExists(AddBackslash(Dir) + 'current\XtremePlays.exe') or
+    FileExists(AddBackslash(Dir) + 'current\XtremePlays.dll') or
+    FileExists(AddBackslash(Dir) + 'X-TREME PLAY''S.exe') or
     FileExists(AddBackslash(Dir) + 'unins000.exe') or
+    (DirExists(AddBackslash(Dir) + 'packages') and
+     FileExists(AddBackslash(Dir) + 'sq.version')) or
     (FileExists(AddBackslash(Dir) + 'LICENSE.txt') and
      FileExists(AddBackslash(Dir) + 'NOTICE.txt'));
 end;
@@ -359,6 +384,7 @@ var
   Launcher: String;
 begin
   SetStatus('Installing X-TREME PLAY''S...');
+  CloseAppProcesses(ExpandConstant('{app}'));
   ExtractTemporaryFile('XtremePlays-Velopack-Setup.exe');
   if not RunAndWait(ExpandConstant('{tmp}\XtremePlays-Velopack-Setup.exe'),
        '--silent --installto "' + ExpandConstant('{app}') + '"',
@@ -652,9 +678,13 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
   ErrorCode: Integer;
+  Attempt: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
+    { A running app locks its own files and would leave the whole
+      current folder behind; close only this install's processes. }
+    CloseAppProcesses(ExpandConstant('{app}'));
     { Shortcuts and Velopack's registry entry go now; Inno then
       removes its logged files/icons/entry plus the Velopack layout
       listed in [UninstallDelete]. "Update.exe uninstall" is
@@ -672,11 +702,21 @@ begin
       remove (e.g. a file was briefly locked): the Velopack layout
       by exact name, then (app) itself only if now empty. User
       data is outside (app) and untouched unless ticked below. }
-    DelTree(ExpandConstant('{app}\current'), True, True, True);
-    DelTree(ExpandConstant('{app}\packages'), True, True, True);
-    DeleteFile(ExpandConstant('{app}\Update.exe'));
-    DeleteFile(ExpandConstant('{app}') + '\X-TREME PLAY''S.exe');
-    DeleteFile(ExpandConstant('{app}\sq.version'));
+    for Attempt := 1 to 6 do
+    begin
+      DelTree(ExpandConstant('{app}\current'), True, True, True);
+      DelTree(ExpandConstant('{app}\packages'), True, True, True);
+      DeleteFile(ExpandConstant('{app}\Update.exe'));
+      DeleteFile(ExpandConstant('{app}') + '\X-TREME PLAY''S.exe');
+      DeleteFile(ExpandConstant('{app}\sq.version'));
+      DeleteFile(ExpandConstant('{app}\LICENSE.txt'));
+      DeleteFile(ExpandConstant('{app}\NOTICE.txt'));
+      DelTree(ExpandConstant('{app}\ThirdParty'), True, True, True);
+      if (not DirExists(ExpandConstant('{app}\current'))) and
+         (not DirExists(ExpandConstant('{app}\packages'))) then
+        Break;
+      Sleep(500);
+    end;
     RemoveDir(ExpandConstant('{app}'));
     DataDir := ExpandConstant('{localappdata}\XtremeCorporation\XtremePlays');
     if RemoveDownloads then

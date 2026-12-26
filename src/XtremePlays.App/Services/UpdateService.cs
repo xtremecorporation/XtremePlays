@@ -19,7 +19,7 @@ public sealed class UpdateService
     }
 
     public string CurrentVersion =>
-        _manager.CurrentVersion?.ToString() ?? typeof(UpdateService).Assembly.GetName().Version?.ToString(3) ?? "3.0.6";
+        _manager.CurrentVersion?.ToString() ?? typeof(UpdateService).Assembly.GetName().Version?.ToString(3) ?? "3.0.7";
 
     public async Task<UpdateInfo?> CheckAsync(CancellationToken ct = default)
     {

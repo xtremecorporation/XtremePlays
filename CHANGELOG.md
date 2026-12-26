@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.7
+
+- Reinstalling after uninstall now works smoothly: setup recognizes
+  leftover app files from a previous install and replaces them, and
+  uninstall removes the app files completely even if the app was
+  still running. Your settings, login, bookmarks and downloads are
+  kept by default — removal stays an explicit tick choice.
+
 ## 3.0.6
 
 - Fixed the uninstaller: a fresh Full Setup install now registers the
